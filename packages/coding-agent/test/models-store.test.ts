@@ -37,6 +37,23 @@ function model(provider: string, id: string): Model<"openai-completions"> {
 }
 
 describe("FileModelsStore", () => {
+	it("round-trips Codex release freshness separately from account-catalog freshness", async () => {
+		const entry = {
+			models: [model("openai-codex", "persisted")],
+			checkedAt: 100,
+			codex: {
+				release: { version: "0.172.0", checkedAt: 200 },
+				clientVersion: "0.172.0",
+				versionSource: "registry" as const,
+				catalogStatus: "retained" as const,
+				error: "Codex catalog HTTP 503 (client 0.172.0); previous catalog retained",
+			},
+		};
+		await new FileModelsStore(sharedModelsPath).write("openai-codex", entry);
+		expect(await new FileModelsStore(sharedModelsPath).read("openai-codex")).toEqual(entry);
+		expect(JSON.parse(readFileSync(sharedModelsPath, "utf8"))["openai-codex"]).toEqual(entry);
+	});
+
 	it("preserves concurrent provider publishes and prior data when another pass aborts", async () => {
 		const store = new FileModelsStore(sharedModelsPath);
 		await store.write("slow", { models: [model("slow", "old")], checkedAt: 1 });

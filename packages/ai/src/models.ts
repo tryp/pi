@@ -769,6 +769,15 @@ export function createModels(options?: CreateModelsOptions): MutableModels {
 	return new ModelsImpl(options);
 }
 
+/** A dynamic overlay with provider-owned persistence and an optional degraded-refresh diagnostic. */
+export interface FetchModelsResult<TApi extends Api = Api> {
+	models: readonly Model<TApi>[];
+	/** Omit to retain storage unchanged (in particular its successful-check timestamp). */
+	persist?: ModelsStoreEntry;
+	/** Report after publishing retained/updated state through the generation guard. */
+	error?: Error;
+}
+
 export interface CreateProviderOptions<TApi extends Api = Api> {
 	id: string;
 	/** Display name. Default: `id`. */
@@ -780,7 +789,7 @@ export interface CreateProviderOptions<TApi extends Api = Api> {
 	/** Static baseline model list (empty for purely dynamic providers). */
 	models: readonly Model<TApi>[];
 	/** Fetch a dynamic model overlay. createProvider restores and publishes it transactionally. */
-	fetchModels?: (context: RefreshModelsContext) => Promise<readonly Model<TApi>[]>;
+	fetchModels?: (context: RefreshModelsContext) => Promise<readonly Model<TApi>[] | FetchModelsResult<TApi>>;
 	filterModels?: (models: readonly Model<TApi>[], credential: Credential | undefined) => readonly Model<TApi>[];
 	/** Single implementation, or map keyed by `model.api` for mixed-API providers. */
 	api: ProviderStreams | Partial<Record<TApi, ProviderStreams>>;
@@ -835,9 +844,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		mergedModel.contextWindow = dynamicWindowTrusted
 			? (candidateWindow ?? curatedWindow ?? 0)
 			: (curatedWindow ?? candidateWindow ?? 0);
-		mergedModel.contextWindowSource = dynamicWindowTrusted
-			? "backend"
-			: (base.contextWindowSource ?? "static");
+		mergedModel.contextWindowSource = dynamicWindowTrusted ? "backend" : (base.contextWindowSource ?? "static");
 		return mergedModel;
 	};
 	const currentModels = (): readonly Model<TApi>[] => {
@@ -897,14 +904,19 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 						}
 					}
 					if (!context.allowNetwork || context.signal.aborted) return;
-					const refreshed = await fetchModels(context);
+					const fetched = await fetchModels(context);
 					if (context.signal.aborted) return;
-					await context.publish({
-						persist: { models: refreshed, checkedAt: Date.now() },
+					const result =
+						"models" in fetched
+							? fetched
+							: { models: fetched, persist: { models: fetched, checkedAt: Date.now() } };
+					const published = await context.publish({
+						persist: result.persist,
 						update: () => {
-							dynamicModels = refreshed;
+							dynamicModels = result.models;
 						},
 					});
+					if (published && "error" in result && result.error) throw result.error;
 				}
 			: undefined,
 		filterModels: input.filterModels,

@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
 import type { OAuthCredential } from "../src/auth/types.ts";
-import type { RefreshModelsContext } from "../src/models.ts";
+import { createModels, type RefreshModelsContext } from "../src/models.ts";
+import { InMemoryModelsStore, type ModelsStoreEntry } from "../src/models-store.ts";
 import {
-	CODEX_CATALOG_CLIENT_VERSION,
 	codexCatalogDiscoveryStats,
+	fetchCodexModels as fetchCodexModelsResult,
 	firstTierBoundary,
-	fetchCodexModels,
 	mergeCodexModels,
 	resetCodexCatalogDiscoveryStats,
 } from "../src/providers/codex-discovery.ts";
+import { openaiCodexProvider } from "../src/providers/openai-codex.ts";
 import type { Model } from "../src/types.ts";
 
 const STATIC_MODEL: Model<"openai-codex-responses"> = {
@@ -129,14 +131,13 @@ describe("openai-codex dynamic discovery", () => {
 		expect(result.find((model) => model.id === STATIC_MODEL.id)?.contextWindow).toBe(272_000);
 	});
 
-	it("pins recognized version and sends account-scoped authorization", async () => {
+	it("uses the validated cached release and sends account-scoped authorization", async () => {
 		const fetch = vi
 			.spyOn(globalThis, "fetch")
 			.mockResolvedValue(new Response(JSON.stringify(RESPONSE), { status: 200 }));
-		expect(CODEX_CATALOG_CLIENT_VERSION).not.toBe("0.84.3");
 		await fetchCodexModels(context(), STATIC_MODELS);
 		expect(fetch).toHaveBeenCalledWith(
-			`https://chatgpt.com/backend-api/codex/models?client_version=${CODEX_CATALOG_CLIENT_VERSION}`,
+			"https://chatgpt.com/backend-api/codex/models?client_version=0.172.0",
 			expect.objectContaining({
 				headers: {
 					Authorization: "Bearer test-access-token",
@@ -158,16 +159,19 @@ describe("openai-codex dynamic discovery", () => {
 		const controller = new AbortController();
 		controller.abort();
 		const fetch = vi.spyOn(globalThis, "fetch");
-		await expect(fetchCodexModels(context({ signal: controller.signal }), STATIC_MODELS)).resolves.toEqual(STATIC_MODELS);
+		await expect(fetchCodexModels(context({ signal: controller.signal }), STATIC_MODELS)).resolves.toEqual(
+			STATIC_MODELS,
+		);
 		expect(fetch).not.toHaveBeenCalled();
 		expect(codexCatalogDiscoveryStats).toMatchObject({ aborted: 1, fallbackRetained: 1 });
 	});
 
 	it.each([401, 500])("counts HTTP %s and retains curated/stored models", async (status) => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("", { status }));
-		await expect(
-			fetchCodexModels(context({ stored: { models: [STORED_MODEL] } }), STATIC_MODELS),
-		).resolves.toEqual([STATIC_MODEL, STORED_MODEL]);
+		await expect(fetchCodexModels(context({ stored: { models: [STORED_MODEL] } }), STATIC_MODELS)).resolves.toEqual([
+			STATIC_MODEL,
+			STORED_MODEL,
+		]);
 		expect(codexCatalogDiscoveryStats.httpFailed).toBe(1);
 		expect(codexCatalogDiscoveryStats.httpFailedStatuses[String(status)]).toBe(1);
 		expect(codexCatalogDiscoveryStats.fallbackRetained).toBe(1);
@@ -192,7 +196,11 @@ describe("openai-codex dynamic discovery", () => {
 			fetchCodexModels(context({ credential: { ...OAUTH_CREDENTIAL, accountId: "" } }), STATIC_MODELS),
 		).resolves.toEqual(STATIC_MODELS);
 		expect(fetch).not.toHaveBeenCalled();
-		expect(codexCatalogDiscoveryStats).toMatchObject({ skippedNoCredential: 1, skippedNoAccountId: 1, fallbackRetained: 2 });
+		expect(codexCatalogDiscoveryStats).toMatchObject({
+			skippedNoCredential: 1,
+			skippedNoAccountId: 1,
+			fallbackRetained: 2,
+		});
 	});
 
 	it("retains the curated catalog after a rejected network request", async () => {
@@ -206,20 +214,209 @@ describe("openai-codex dynamic discovery", () => {
 
 	it("passes refresh abort signal to fetch and counts an in-flight abort", async () => {
 		const controller = new AbortController();
-		const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+		const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
 			controller.abort();
 			return new Response(JSON.stringify(RESPONSE), { status: 200 });
 		});
-		await expect(fetchCodexModels(context({ signal: controller.signal }), STATIC_MODELS)).resolves.toEqual(STATIC_MODELS);
+		await expect(fetchCodexModels(context({ signal: controller.signal }), STATIC_MODELS)).resolves.toEqual(
+			STATIC_MODELS,
+		);
 		expect(fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ signal: controller.signal }));
 		expect(codexCatalogDiscoveryStats.aborted).toBe(1);
 	});
 });
 
+describe("Codex official stable release freshness", () => {
+	const registryUrl = "https://registry.npmjs.org/@openai%2fcodex/latest";
+	const newCatalog = {
+		models: [
+			{ slug: "gpt-6.2-sol", context_window: 500_000 },
+			{ slug: "gpt-6.2-astra", context_window: 272_000 },
+		],
+	};
+	const now = 1_800_000_000_000;
+
+	beforeEach(() => vi.spyOn(Date, "now").mockReturnValue(now));
+
+	function releaseStore(version = "0.171.0", checkedAt = now): ModelsStoreEntry {
+		return {
+			models: [STORED_MODEL],
+			checkedAt: now - 1000,
+			codex: {
+				release: { version, checkedAt },
+				clientVersion: version,
+				versionSource: "registry",
+				catalogStatus: "success",
+			},
+		};
+	}
+
+	it("advances a nonempty old account catalog after release TTL, without a pin assertion", async () => {
+		let stable = "0.171.0";
+		const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+			if (String(url) === registryUrl) return Response.json({ name: "@openai/codex", version: stable });
+			return Response.json(String(url).endsWith("=0.172.0") ? newCatalog : RESPONSE);
+		});
+		const old = await fetchCodexModelsResult(context({ stored: undefined }), STATIC_MODELS);
+		expect(old.models.some((model) => model.id === "gpt-6.1-sol")).toBe(true);
+		expect(old.models.some((model) => model.id === "gpt-6.2-sol")).toBe(false);
+		stable = "0.172.0";
+		const warm = await fetchCodexModelsResult(context({ stored: old.persist }), STATIC_MODELS);
+		expect(warm.models.some((model) => model.id === "gpt-6.2-sol")).toBe(false);
+		expect(fetch.mock.calls.filter(([url]) => String(url) === registryUrl)).toHaveLength(1);
+		vi.spyOn(Date, "now").mockReturnValue(now + 6 * 60 * 60 * 1000);
+		const updated = await fetchCodexModelsResult(context({ stored: warm.persist }), STATIC_MODELS);
+		expect(updated.models.find((model) => model.id === "gpt-6.2-sol")).toMatchObject({
+			contextWindow: 500_000,
+			contextWindowSource: "backend",
+		});
+		expect(updated.models.find((model) => model.id === "gpt-6.2-astra")).toMatchObject({
+			contextWindow: 272_000,
+			contextWindowSource: "backend",
+		});
+		expect(updated.persist?.codex).toMatchObject({
+			clientVersion: "0.172.0",
+			versionSource: "registry",
+			catalogStatus: "success",
+		});
+		expect(fetch.mock.calls.filter(([url]) => String(url) === registryUrl)).toHaveLength(2);
+	});
+
+	it("reuses persisted validated release across refreshes and force bypasses freshness", async () => {
+		const fetch = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async (url) =>
+				Response.json(String(url) === registryUrl ? { name: "@openai/codex", version: "0.172.0" } : newCatalog),
+			);
+		const first = await fetchCodexModelsResult(context({ stored: releaseStore() }), STATIC_MODELS);
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(first.persist?.codex?.versionSource).toBe("cache");
+		const forced = await fetchCodexModelsResult(context({ stored: first.persist, force: true }), STATIC_MODELS);
+		expect(forced.persist?.codex?.clientVersion).toBe("0.172.0");
+		expect(fetch.mock.calls.filter(([url]) => String(url) === registryUrl)).toHaveLength(1);
+		expect(fetch.mock.calls.find(([url]) => String(url) === registryUrl)?.[1]).not.toHaveProperty("headers");
+	});
+
+	it.each([undefined, -1, Number.NaN, Number.POSITIVE_INFINITY, now + 1])(
+		"rejects corrupt/future cache timestamp %s",
+		async (checkedAt) => {
+			const stored = releaseStore();
+			stored.codex!.release!.checkedAt = checkedAt as number;
+			const fetch = vi
+				.spyOn(globalThis, "fetch")
+				.mockImplementation(async (url) =>
+					Response.json(String(url) === registryUrl ? { name: "@openai/codex", version: "0.172.0" } : newCatalog),
+				);
+			const result = await fetchCodexModelsResult(context({ stored }), STATIC_MODELS);
+			expect(result.persist?.codex?.clientVersion).toBe("0.172.0");
+			expect(fetch).toHaveBeenCalledTimes(2);
+		},
+	);
+
+	it.each([
+		{ name: "impostor", version: "0.172.0" },
+		{ name: "@openai/codex", version: "0.173.0-beta.1" },
+		{ name: "@openai/codex", version: "999999999999999999.0.0" },
+		{},
+	])("rejects invalid registry metadata and exposes known-compatible fallback: %j", async (metadata) => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+			Response.json(String(url) === registryUrl ? metadata : newCatalog),
+		);
+		const result = await fetchCodexModelsResult(context({ stored: undefined }), STATIC_MODELS);
+		expect(result.persist?.codex).toMatchObject({
+			clientVersion: "0.172.0",
+			versionSource: "fallback",
+			catalogStatus: "success",
+		});
+		expect(result.persist?.codex?.release).toBeUndefined();
+		expect(result.error?.message).toContain("known-compatible 0.172.0");
+	});
+
+	it("reports registry failure while using a last validated stale release", async () => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+			if (String(url) === registryUrl) throw new Error("secret response body must not escape");
+			return Response.json(RESPONSE);
+		});
+		const result = await fetchCodexModelsResult(
+			context({ stored: releaseStore("0.171.0", now - 7 * 60 * 60 * 1000) }),
+			STATIC_MODELS,
+		);
+		expect(result.persist?.codex?.versionSource).toBe("stale-cache");
+		expect(result.error?.message).toContain("last validated 0.171.0");
+		expect(JSON.stringify(result.persist)).not.toContain("secret");
+	});
+
+	it("keeps successful catalog timestamp on HTTP failure but persists resolved release", async () => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+			String(url) === registryUrl
+				? Response.json({ name: "@openai/codex", version: "0.172.0" })
+				: new Response("private body", { status: 503 }),
+		);
+		const stored = releaseStore();
+		const result = await fetchCodexModelsResult(context({ stored, force: true }), STATIC_MODELS);
+		expect(result.persist?.checkedAt).toBe(stored.checkedAt);
+		expect(result.persist?.codex).toMatchObject({ release: { version: "0.172.0" }, catalogStatus: "retained" });
+		expect(result.models).toEqual([STATIC_MODEL, STORED_MODEL]);
+		expect(result.error?.message).toContain("HTTP 503");
+		expect(JSON.stringify(result)).not.toContain("private body");
+	});
+
+	it.each(["registry", "catalog"])("does not publish after cancellation during %s JSON parsing", async (phase) => {
+		const controller = new AbortController();
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+			const registry = String(url) === registryUrl;
+			return {
+				ok: true,
+				json: async () => {
+					if (registry === (phase === "registry")) controller.abort();
+					return registry ? { name: "@openai/codex", version: "0.172.0" } : newCatalog;
+				},
+			} as Response;
+		});
+		const result = await fetchCodexModelsResult(
+			context({ stored: undefined, signal: controller.signal }),
+			STATIC_MODELS,
+		);
+		expect(result.persist).toBeUndefined();
+		expect(result.models).toEqual(STATIC_MODELS);
+	});
+
+	it("returns errors through Models.refresh and never stamps failed account fetch as fresh", async () => {
+		const credentials = new InMemoryCredentialStore();
+		await credentials.modify("openai-codex", async () => ({ ...OAUTH_CREDENTIAL, expires: now + 60_000 }));
+		const store = new InMemoryModelsStore();
+		await store.write("openai-codex", releaseStore());
+		const models = createModels({ credentials, modelsStore: store });
+		models.setProvider(openaiCodexProvider());
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("private", { status: 500 }));
+		const result = await models.refresh();
+		expect(result.errors.get("openai-codex")?.message).toContain("HTTP 500");
+		expect((await store.read("openai-codex"))?.checkedAt).toBe(now - 1000);
+		expect(models.getModel("openai-codex", STORED_MODEL.id)).toBeDefined();
+	});
+});
+
+async function fetchCodexModels(ctx: RefreshModelsContext, models: readonly Model<"openai-codex-responses">[]) {
+	return (
+		await fetchCodexModelsResult(
+			{ ...ctx, stored: { ...ctx.stored, models: ctx.stored?.models ?? [], codex: context().stored?.codex } },
+			models,
+		)
+	).models;
+}
+
 function context(overrides: Partial<RefreshModelsContext> = {}): RefreshModelsContext {
 	return {
 		credential: OAUTH_CREDENTIAL,
-		stored: undefined,
+		stored: {
+			models: [],
+			codex: {
+				release: { version: "0.172.0", checkedAt: Date.now() },
+				clientVersion: "0.172.0",
+				versionSource: "registry",
+				catalogStatus: "success",
+			},
+		},
 		publish: async () => true,
 		allowNetwork: true,
 		force: undefined,

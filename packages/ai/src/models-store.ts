@@ -1,16 +1,28 @@
 import type { Api, Model } from "./types.ts";
 
+/** Non-secret provenance for Codex's version-scoped account catalog. */
+export interface CodexDiscoveryMetadata {
+	/** Last validated official stable release; checkedAt is Unix epoch milliseconds, independent of catalog freshness. */
+	release?: { version: string; checkedAt: number };
+	clientVersion: string;
+	versionSource: "registry" | "cache" | "stale-cache" | "fallback";
+	catalogStatus: "success" | "retained";
+	/** Sanitized diagnostic, never response bodies or credentials. */
+	error?: string;
+}
+
 export interface ModelsStoreEntry {
 	models: readonly Model<Api>[];
-	/** Unix timestamp from the remote catalog's Last-Modified header. */
+	/** Unix epoch milliseconds from the remote catalog's Last-Modified header. */
 	lastModified?: number;
-	/** Unix timestamp of the last completed remote check. */
+	/** Unix epoch milliseconds of the last successful remote catalog check. */
 	checkedAt?: number;
 	/**
 	 * Opaque validator from the remote catalog's ETag header, stored verbatim
 	 * (quotes included) and echoed back as If-None-Match.
 	 */
 	etag?: string;
+	codex?: CodexDiscoveryMetadata;
 }
 
 export interface ModelsStoreOperationOptions {

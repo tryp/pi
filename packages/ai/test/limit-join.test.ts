@@ -87,6 +87,15 @@ function context(overrides: Partial<RefreshModelsContext> = {}): RefreshModelsCo
 		force: false,
 		signal: new AbortController().signal,
 		credential: OAUTH_CREDENTIAL,
+		stored: {
+			models: [],
+			codex: {
+				release: { version: "0.172.0", checkedAt: Date.now() },
+				clientVersion: "0.172.0",
+				versionSource: "cache",
+				catalogStatus: "success",
+			},
+		},
 		...overrides,
 	} as RefreshModelsContext;
 }
@@ -268,7 +277,7 @@ describe("openai-codex discovery uses the join", () => {
 			),
 		);
 
-		const models = (await fetchCodexModels(context(), [])) as Model<"openai-codex-responses">[];
+		const { models } = await fetchCodexModels(context(), []);
 		const terra = models.find((model) => model.id === "gpt-6.1-terra");
 
 		expect(terra?.costSource).toBe("catalog:openai");
@@ -316,7 +325,7 @@ describe("openai-codex discovery uses the join", () => {
 			),
 		);
 
-		const models = (await fetchCodexModels(context(), [])) as Model<"openai-codex-responses">[];
+		const { models } = await fetchCodexModels(context(), []);
 		const unpriced = models[0]!;
 
 		expect(unpriced.id).toBe("codex-id-not-in-models-dev-test-sentinel");

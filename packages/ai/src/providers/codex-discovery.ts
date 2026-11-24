@@ -1,14 +1,15 @@
 import type { OAuthCredential } from "../auth/types.ts";
-import type { RefreshModelsContext } from "../models.ts";
+import type { FetchModelsResult, RefreshModelsContext } from "../models.ts";
+import type { CodexDiscoveryMetadata } from "../models-store.ts";
 import type { Api, Model } from "../types.ts";
 import { joinPublishedLimits } from "./limit-join.ts";
 import { isUnpricedZeroCost } from "./pricing.ts";
 
-/**
- * The catalog is version-gated by Codex client version: pi's own 0.84.3 version returns an empty list,
- * and catalog contents vary by release. Bump this when openai/codex ships a newer catalog.
- */
-export const CODEX_CATALOG_CLIENT_VERSION = "0.163.0";
+/** Observed compatible stable release, used only when official release discovery is unavailable. */
+export const CODEX_CATALOG_FALLBACK_VERSION = "0.172.0";
+const CODEX_RELEASE_URL = "https://registry.npmjs.org/@openai%2fcodex/latest";
+/** Freshness policy, not a network deadline. Force refresh bypasses this six-hour cache. */
+const CODEX_RELEASE_TTL_MS = 6 * 60 * 60 * 1000;
 const CODEX_CATALOG_URL = "https://chatgpt.com/backend-api/codex/models";
 const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const DEFAULT_CONTEXT_WINDOW = 128_000;
@@ -202,16 +203,77 @@ function retainedModels(
 	return mergeCodexModels(staticModels, storedModels, []);
 }
 
-function retainFallback(context: RefreshModelsContext, staticModels: readonly Model<"openai-codex-responses">[]) {
+function retainFallback(
+	context: RefreshModelsContext,
+	staticModels: readonly Model<"openai-codex-responses">[],
+	message?: string,
+	codex?: CodexDiscoveryMetadata,
+): FetchModelsResult<"openai-codex-responses"> {
 	codexCatalogDiscoveryStats.fallbackRetained += 1;
-	return retainedModels(context, staticModels);
+	const models = retainedModels(context, staticModels);
+	return {
+		models,
+		...(codex ? { persist: { ...context.stored, models, codex } } : {}),
+		...(message ? { error: new Error(message) } : {}),
+	};
+}
+
+function isStableVersion(value: unknown): value is string {
+	return typeof value === "string" && /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(value);
+}
+
+async function resolveCatalogRelease(context: RefreshModelsContext): Promise<{
+	release?: CodexDiscoveryMetadata["release"];
+	clientVersion: string;
+	versionSource: CodexDiscoveryMetadata["versionSource"];
+	error?: string;
+}> {
+	const now = Date.now();
+	const candidate = context.stored?.codex?.release;
+	const release =
+		candidate &&
+		isStableVersion(candidate.version) &&
+		typeof candidate.checkedAt === "number" &&
+		Number.isFinite(candidate.checkedAt) &&
+		candidate.checkedAt > 0 &&
+		candidate.checkedAt <= now
+			? candidate
+			: undefined;
+	if (!context.force && release && now - release.checkedAt < CODEX_RELEASE_TTL_MS) {
+		return { release, clientVersion: release.version, versionSource: "cache" };
+	}
+	try {
+		// Public metadata only: never attach account authorization to the npm request.
+		const response = await fetch(CODEX_RELEASE_URL, { signal: context.signal });
+		context.signal.throwIfAborted();
+		if (!response.ok) throw new Error("registry status");
+		const data: unknown = await response.json();
+		context.signal.throwIfAborted();
+		if (!isRecord(data) || data.name !== "@openai/codex" || !isStableVersion(data.version)) {
+			throw new Error("invalid stable release metadata");
+		}
+		return {
+			release: { version: data.version, checkedAt: Date.now() },
+			clientVersion: data.version,
+			versionSource: "registry",
+		};
+	} catch {
+		context.signal.throwIfAborted();
+		const clientVersion = release?.version ?? CODEX_CATALOG_FALLBACK_VERSION;
+		return {
+			release,
+			clientVersion,
+			versionSource: release ? "stale-cache" : "fallback",
+			error: `Codex stable release lookup failed; using ${release ? "last validated" : "known-compatible"} ${clientVersion}`,
+		};
+	}
 }
 
 /** Fetch Codex's account-scoped catalog; preserve curated and persisted metadata on failure. */
 export async function fetchCodexModels(
 	context: RefreshModelsContext,
 	staticModels: readonly Model<"openai-codex-responses">[],
-): Promise<readonly Model<"openai-codex-responses">[]> {
+): Promise<FetchModelsResult<"openai-codex-responses">> {
 	if (!context.allowNetwork) {
 		codexCatalogDiscoveryStats.skippedNoNetwork += 1;
 		return retainFallback(context, staticModels);
@@ -222,16 +284,20 @@ export async function fetchCodexModels(
 	}
 	if (!isOAuthCredential(context.credential)) {
 		codexCatalogDiscoveryStats.skippedNoCredential += 1;
-		return retainFallback(context, staticModels);
+		return retainFallback(context, staticModels, "Codex catalog retained: missing OAuth credential");
 	}
 	const accountId = context.credential.accountId;
 	if (typeof accountId !== "string" || accountId.length === 0) {
 		codexCatalogDiscoveryStats.skippedNoAccountId += 1;
-		return retainFallback(context, staticModels);
+		return retainFallback(context, staticModels, "Codex catalog retained: missing account ID");
 	}
 
+	let codex: CodexDiscoveryMetadata | undefined;
 	try {
-		const response = await fetch(`${CODEX_CATALOG_URL}?client_version=${CODEX_CATALOG_CLIENT_VERSION}`, {
+		const resolved = await resolveCatalogRelease(context);
+		context.signal.throwIfAborted();
+		codex = { ...resolved, catalogStatus: "retained" };
+		const response = await fetch(`${CODEX_CATALOG_URL}?client_version=${codex.clientVersion}`, {
 			headers: {
 				Authorization: `Bearer ${context.credential.access}`,
 				"chatgpt-account-id": accountId,
@@ -248,7 +314,8 @@ export async function fetchCodexModels(
 			const status = String(response.status);
 			codexCatalogDiscoveryStats.httpFailedStatuses[status] =
 				(codexCatalogDiscoveryStats.httpFailedStatuses[status] ?? 0) + 1;
-			return retainFallback(context, staticModels);
+			const message = `Codex catalog HTTP ${status} (client ${codex.clientVersion}); previous catalog retained`;
+			return retainFallback(context, staticModels, message, { ...codex, error: message });
 		}
 		const data: unknown = await response.json();
 		if (context.signal.aborted) {
@@ -263,7 +330,8 @@ export async function fetchCodexModels(
 		);
 		if (backendModels.length === 0) {
 			codexCatalogDiscoveryStats.emptyVersionGated += 1;
-			return retainFallback(context, staticModels);
+			const message = `Codex catalog empty or invalid (client ${codex.clientVersion}); previous catalog retained`;
+			return retainFallback(context, staticModels, message, { ...codex, error: message });
 		}
 		for (const [modelId, backendContextWindow] of contextWindows) {
 			const curated = curatedById.get(modelId);
@@ -278,10 +346,19 @@ export async function fetchCodexModels(
 		const storedModels = (context.stored?.models ?? []).filter(
 			(model): model is Model<"openai-codex-responses"> => model.provider === "openai-codex",
 		);
-		return mergeCodexModels(staticModels, storedModels, backendModels, contextWindows);
+		const models = mergeCodexModels(staticModels, storedModels, backendModels, contextWindows);
+		return {
+			models,
+			persist: { models, checkedAt: Date.now(), codex: { ...codex, catalogStatus: "success" } },
+			...(resolved.error ? { error: new Error(resolved.error) } : {}),
+		};
 	} catch {
-		if (context.signal.aborted) codexCatalogDiscoveryStats.aborted += 1;
-		else codexCatalogDiscoveryStats.exception += 1;
-		return retainFallback(context, staticModels);
+		if (context.signal.aborted) {
+			codexCatalogDiscoveryStats.aborted += 1;
+			return retainFallback(context, staticModels);
+		}
+		codexCatalogDiscoveryStats.exception += 1;
+		const message = `Codex catalog request failed${codex ? ` (client ${codex.clientVersion})` : ""}; previous catalog retained`;
+		return retainFallback(context, staticModels, message, codex ? { ...codex, error: message } : undefined);
 	}
 }

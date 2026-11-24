@@ -36,7 +36,18 @@ export async function listModels(
 		console.error(chalk.yellow(`Warning: errors loading models.json:\n${loadError}`));
 	}
 
-	const models = [...(await modelRuntime.getAvailable(undefined, { signal }))];
+	// CLI listing exits before interactive/RPC startup refresh. Await discovery here too;
+	// ModelRuntime's network policy keeps --offline/PI_OFFLINE strictly cache-only.
+	const refreshed = await modelRuntime.refresh({ signal });
+	for (const [provider, error] of refreshed.errors) {
+		console.error(chalk.yellow(`Warning: ${provider} model refresh: ${error.message}`));
+	}
+	if (refreshed.aborted) {
+		console.error(chalk.yellow("Warning: model refresh cancelled; showing cached models"));
+	}
+	const models = refreshed.aborted
+		? [...modelRuntime.getAvailableSnapshot()]
+		: [...(await modelRuntime.getAvailable(undefined, { signal }))];
 
 	if (models.length === 0) {
 		console.log(formatNoModelsAvailableMessage());
