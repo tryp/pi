@@ -408,6 +408,7 @@ export class AgentSession {
 	private _autonomousWakeQueueMessages = new Map<AgentMessage, string>();
 	private _nextAutonomousWakeQueueKey = 0;
 	private _userPromptPending = false;
+	private _wakeDeliveryCounts: Partial<Record<"nextTurn" | "streaming" | "settling" | "preflight_gap", number>> = {};
 	private _recordedCacheMissMessages = new WeakSet<AssistantMessage>();
 	private _disposed = false;
 
@@ -713,6 +714,10 @@ export class AgentSession {
 		}
 	}
 
+	private _recordWakeDelivery(site: "nextTurn" | "streaming" | "settling" | "preflight_gap"): void {
+		this._wakeDeliveryCounts[site] = (this._wakeDeliveryCounts[site] ?? 0) + 1;
+	}
+
 	private _appendDiagnostic(data: Record<string, unknown>): void {
 		try {
 			this.sessionManager.appendCustomEntry("pi.session_diagnostic", { timestamp: Date.now(), ...data });
@@ -921,6 +926,11 @@ export class AgentSession {
 
 	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		if (event.type === "agent_end" && Object.keys(this._wakeDeliveryCounts).length > 0) {
+			// Flush once per agent turn so queued wake deliveries are not lost from diagnostics.
+			this._appendDiagnostic({ kind: "wake_delivery", counts: { ...this._wakeDeliveryCounts } });
+			this._wakeDeliveryCounts = {};
+		}
 		if (event.type === "message_start" && event.message.role === "custom") {
 			this._queuedMessageWakePending = false;
 			const queueKey = this._autonomousWakeQueueMessages.get(event.message);
@@ -2392,7 +2402,17 @@ export class AgentSession {
 			queueKey?: string;
 		},
 	): Promise<void> {
-		if (this._disposed) return;
+		if (this._disposed) {
+			if (options?.triggerTurn) {
+				this._appendDiagnostic({
+					kind: "wake_delivery",
+					dropped: true,
+					site: "disposed",
+					deliverAs: options.deliverAs ?? null,
+				});
+			}
+			return;
+		}
 		const appMessage = {
 			role: "custom" as const,
 			customType: message.customType,
@@ -2403,8 +2423,10 @@ export class AgentSession {
 			timestamp: Date.now(),
 		} satisfies CustomMessage<T>;
 		if (options?.deliverAs === "nextTurn") {
+			if (options.triggerTurn !== false) this._recordWakeDelivery("nextTurn");
 			this._pendingNextTurnMessages.push({ message: appMessage, queueKey: options.queueKey });
 		} else if (this.isStreaming && options?.triggerTurn !== false) {
+			this._recordWakeDelivery("streaming");
 			const queueAgent = getAgentQueueCompatibility(this.agent);
 			if (options?.deliverAs === "followUp") {
 				queueAgent.followUp(appMessage, options?.queueKey);
@@ -2417,6 +2439,12 @@ export class AgentSession {
 				this._agentSettlingWakeGeneration === undefined ||
 				this._agentSettlingWakeGeneration !== this._queuedMessageWakeGeneration
 			) {
+				this._appendDiagnostic({
+					kind: "wake_delivery",
+					dropped: true,
+					site: "settling",
+					deliverAs: options.deliverAs ?? null,
+				});
 				return;
 			}
 			const queueKey =
@@ -2432,6 +2460,7 @@ export class AgentSession {
 			this._autonomousWakeQueueMessages.set(appMessage, queueKey);
 			this._queuedMessageWakePending = true;
 		} else if (options?.triggerTurn && this._userPromptPending) {
+			this._recordWakeDelivery("preflight_gap");
 			// A second wake in the prompt preflight gap used to throw "Agent is already processing a prompt".
 			const wakeGeneration = this._queuedMessageWakeGeneration;
 			const autonomousQueueKey =

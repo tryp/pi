@@ -171,6 +171,10 @@ describe("AgentSession wake/prompt preflight race", () => {
 			{ customType: "tau-autonomous-wake", content: "wake", display: false },
 			{ triggerTurn: true },
 		);
+		const secondWake = currentSession.sendCustomMessage(
+			{ customType: "tau-autonomous-wake", content: "second wake", display: false },
+			{ triggerTurn: true },
+		);
 		preflightGates[0]!.resolve();
 		// The first provider call is deliberately held open; release it before awaiting the
 		// prompt, since prompt() resolves only after its provider run and queued wake drain finish.
@@ -179,15 +183,25 @@ describe("AgentSession wake/prompt preflight race", () => {
 		try {
 			await expect(prompt).resolves.toBeUndefined();
 			await expect(wake).resolves.toBeUndefined();
+			await expect(secondWake).resolves.toBeUndefined();
 		} finally {
 			firstProviderResponse.resolve();
-			await Promise.allSettled([prompt, wake]);
+			await Promise.allSettled([prompt, wake, secondWake]);
 		}
 		await waitFor(
 			() => providerCalls.some((texts) => texts.some((text) => text.includes("wake"))),
 			"the wake message reaching the provider",
 		);
 		expect(providerCalls.some((texts) => texts.some((text) => text.includes("user message")))).toBe(true);
+		const wakeDiagnostics = currentSession.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+			.map((entry) => entry.type === "custom" ? entry.data : undefined)
+			.filter((data): data is { kind: string; counts?: Record<string, number> } =>
+				typeof data === "object" && data !== null && "kind" in data && data.kind === "wake_delivery",
+			);
+		expect(wakeDiagnostics).toHaveLength(1);
+		expect(wakeDiagnostics[0]?.counts?.preflight_gap).toBe(2);
 	});
 
 	it("a second user prompt that loses the preflight race queues instead of throwing", async () => {
@@ -212,6 +226,27 @@ describe("AgentSession wake/prompt preflight race", () => {
 		const delivered = [...providerCalls.flat(), ...messageTexts(currentSession.messages)];
 		expect(delivered).toContain("first user message");
 		expect(delivered).toContain("second user message");
+	});
+
+	it("records one dropped settling wake when its generation is stale", async () => {
+		const currentSession = await createSession(0);
+		Object.assign(currentSession, {
+			_isAgentSettling: true,
+			_agentSettlingWakeGeneration: 1,
+			_queuedMessageWakeGeneration: 2,
+		});
+		await currentSession.sendCustomMessage(
+			{ customType: "tau-autonomous-wake", content: "stale wake", display: false },
+			{ triggerTurn: true, deliverAs: "followUp" },
+		);
+		const diagnostics = currentSession.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+			.map((entry) => entry.type === "custom" ? entry.data : undefined)
+			.filter((data): data is { kind: string; dropped?: boolean; site?: string; deliverAs?: string | null } =>
+				typeof data === "object" && data !== null && "kind" in data && data.kind === "wake_delivery",
+			);
+		expect(diagnostics).toEqual([{ timestamp: expect.any(Number), kind: "wake_delivery", dropped: true, site: "settling", deliverAs: "followUp" }]);
 	});
 
 	it("idle triggerTurn still starts a new run", async () => {
