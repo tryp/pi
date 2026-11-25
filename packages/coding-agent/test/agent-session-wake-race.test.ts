@@ -30,7 +30,7 @@ class MockAssistantStream extends EventStream<AssistantMessageEvent, AssistantMe
 	}
 }
 
-function createAssistantMessage(text: string): AssistantMessage {
+function createAssistantMessage(text: string, usageOverrides: Partial<AssistantMessage["usage"]> = {}): AssistantMessage {
 	return {
 		role: "assistant",
 		content: [{ type: "text", text }],
@@ -44,6 +44,7 @@ function createAssistantMessage(text: string): AssistantMessage {
 			cacheWrite: 0,
 			totalTokens: 0,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			...usageOverrides,
 		},
 		stopReason: "stop",
 		timestamp: Date.now(),
@@ -106,7 +107,7 @@ describe("AgentSession wake/prompt preflight race", () => {
 		if (tempDir && existsSync(tempDir)) rmSync(tempDir, { recursive: true });
 	});
 
-	async function createSession(preflightCount: number) {
+	async function createSession(preflightCount: number, cacheMissTokens = 0) {
 		preflightGates = Array.from({ length: preflightCount }, () => deferred());
 		const model = getModel("anthropic", "claude-sonnet-4-5")!;
 		const agent = new Agent({
@@ -132,7 +133,13 @@ describe("AgentSession wake/prompt preflight race", () => {
 				queueMicrotask(async () => {
 					stream.push({ type: "start", partial: createAssistantMessage("") });
 					if (callIndex === 0) await firstProviderResponse.promise;
-					stream.push({ type: "done", reason: "stop", message: createAssistantMessage("Done") });
+					const usage =
+						cacheMissTokens === 0
+							? {}
+							: callIndex === 0
+								? { cacheWrite: cacheMissTokens }
+								: { input: cacheMissTokens };
+					stream.push({ type: "done", reason: "stop", message: createAssistantMessage("Done", usage) });
 				});
 				return stream;
 			},
@@ -247,6 +254,27 @@ describe("AgentSession wake/prompt preflight race", () => {
 				typeof data === "object" && data !== null && "kind" in data && data.kind === "wake_delivery",
 			);
 		expect(diagnostics).toEqual([{ timestamp: expect.any(Number), kind: "wake_delivery", dropped: true, site: "settling", deliverAs: "followUp" }]);
+	});
+
+	it("core records cache misses only above the noise floor without a TUI", async () => {
+		for (const [missedTokens, expectedCount] of [[2_048, 1], [512, 0]] as const) {
+			const currentSession = await createSession(0, missedTokens);
+			firstProviderResponse.resolve();
+			await currentSession.prompt("first user message");
+			await currentSession.prompt("second user message");
+			const notices = currentSession.sessionManager
+				.getEntries()
+				.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+				.map((entry) => (entry.type === "custom" ? entry.data : undefined))
+				.filter(
+					(data): data is { kind: string; recordedBy?: string } =>
+						typeof data === "object" && data !== null && "kind" in data && data.kind === "cache_miss_notice",
+				);
+			expect(notices).toHaveLength(expectedCount);
+			if (expectedCount > 0) expect(notices[0]?.recordedBy).toBe("core");
+			currentSession.dispose();
+			session = undefined;
+		}
 	});
 
 	it("idle triggerTurn still starts a new run", async () => {
