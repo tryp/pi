@@ -1,0 +1,214 @@
+import { createModelRegistry, getModelRuntime } from "./model-runtime-test-utils.ts";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Agent } from "@earendil-works/pi-agent-core";
+import {
+	type AssistantMessage,
+	type AssistantMessageEvent,
+	EventStream,
+	getModel,
+} from "@earendil-works/pi-ai/compat";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AgentSession } from "../src/core/agent-session.ts";
+import { AuthStorage } from "../src/core/auth-storage.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
+import { createTestExtensionsResult, createTestResourceLoader } from "./utilities.ts";
+
+class MockAssistantStream extends EventStream<AssistantMessageEvent, AssistantMessage> {
+	constructor() {
+		super(
+			(event) => event.type === "done" || event.type === "error",
+			(event) => {
+				if (event.type === "done") return event.message;
+				if (event.type === "error") return event.error;
+				throw new Error("Unexpected event type");
+			},
+		);
+	}
+}
+
+function createAssistantMessage(text: string): AssistantMessage {
+	return {
+		role: "assistant",
+		content: [{ type: "text", text }],
+		api: "anthropic-messages",
+		provider: "anthropic",
+		model: "mock",
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: Date.now(),
+	};
+}
+
+function deferred() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((done) => {
+		resolve = done;
+	});
+	return { promise, resolve };
+}
+
+async function waitFor(predicate: () => boolean, description: string): Promise<void> {
+	const deadline = Date.now() + 2_000;
+	while (!predicate() && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 1));
+	}
+	expect(predicate(), `timed out waiting for ${description}`).toBe(true);
+}
+
+function messageTexts(messages: readonly unknown[]): string[] {
+	return messages.flatMap((message) => {
+		if (typeof message !== "object" || message === null || !("content" in message)) return [];
+		const content = message.content;
+		if (typeof content === "string") return [content];
+		if (!Array.isArray(content)) return [];
+		return content.flatMap((part) => {
+			if (typeof part === "object" && part !== null && "type" in part && part.type === "text" && "text" in part) {
+				return [String(part.text)];
+			}
+			return [];
+		});
+	});
+}
+
+describe("AgentSession wake/prompt preflight race", () => {
+	let session: AgentSession | undefined;
+	let tempDir: string;
+	let preflightGates: ReturnType<typeof deferred>[];
+	let enteredPreflights: number;
+	let firstProviderResponse: ReturnType<typeof deferred>;
+	let providerCalls: string[][];
+
+	beforeEach(async () => {
+		tempDir = join(tmpdir(), `pi-wake-race-${Date.now()}`);
+		mkdirSync(tempDir, { recursive: true });
+		preflightGates = [];
+		enteredPreflights = 0;
+		firstProviderResponse = deferred();
+		providerCalls = [];
+	});
+
+	afterEach(async () => {
+		for (const gate of preflightGates) gate.resolve();
+		firstProviderResponse.resolve();
+		session?.dispose();
+		session = undefined;
+		if (tempDir && existsSync(tempDir)) rmSync(tempDir, { recursive: true });
+	});
+
+	async function createSession(preflightCount: number) {
+		preflightGates = Array.from({ length: preflightCount }, () => deferred());
+		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const agent = new Agent({
+			getApiKey: () => "test-key",
+			initialState: { model, systemPrompt: "Test", tools: [] },
+			streamFn: (_model, context) => {
+				providerCalls.push(messageTexts(context.messages));
+				const callIndex = providerCalls.length - 1;
+				const stream = new MockAssistantStream();
+				queueMicrotask(async () => {
+					stream.push({ type: "start", partial: createAssistantMessage("") });
+					if (callIndex === 0) await firstProviderResponse.promise;
+					stream.push({ type: "done", reason: "stop", message: createAssistantMessage("Done") });
+				});
+				return stream;
+			},
+		});
+		const sessionManager = SessionManager.inMemory();
+		const settingsManager = SettingsManager.create(tempDir, tempDir);
+		const authStorage = AuthStorage.create(join(tempDir, "auth.json"));
+		const modelRegistry = await createModelRegistry(authStorage, tempDir);
+		await authStorage.modify("anthropic", async () => ({ type: "api_key", key: "test-key" }));
+		const extensionsResult = await createTestExtensionsResult([
+			(pi) => {
+				pi.on("before_agent_start", async () => {
+					const gate = preflightGates[enteredPreflights++];
+					if (gate) await gate.promise;
+				});
+			},
+		]);
+		session = new AgentSession({
+			agent,
+			sessionManager,
+			settingsManager,
+			cwd: tempDir,
+			modelRuntime: getModelRuntime(modelRegistry),
+			resourceLoader: createTestResourceLoader({ extensionsResult }),
+		});
+		return session;
+	}
+
+	it("triggerTurn wake landing in a pending prompt preflight does not throw and is delivered", async () => {
+		const currentSession = await createSession(1);
+		const prompt = currentSession.prompt("user message");
+		await waitFor(() => enteredPreflights === 1, "the user prompt's before_agent_start hook");
+
+		// A pending user prompt has precedence: the wake queues for its run, not a competing run.
+		const wake = currentSession.sendCustomMessage(
+			{ customType: "tau-autonomous-wake", content: "wake", display: false },
+			{ triggerTurn: true },
+		);
+		preflightGates[0]!.resolve();
+		// The first provider call is deliberately held open; release it before awaiting the
+		// prompt, since prompt() resolves only after its provider run and queued wake drain finish.
+		firstProviderResponse.resolve();
+
+		try {
+			await expect(prompt).resolves.toBeUndefined();
+			await expect(wake).resolves.toBeUndefined();
+		} finally {
+			firstProviderResponse.resolve();
+			await Promise.allSettled([prompt, wake]);
+		}
+		await waitFor(() => providerCalls.some((texts) => texts.includes("wake")), "the wake message reaching the provider");
+		expect(providerCalls.some((texts) => texts.includes("user message"))).toBe(true);
+	});
+
+	it("a second user prompt that loses the preflight race queues instead of throwing", async () => {
+		const currentSession = await createSession(2);
+		const firstPrompt = currentSession.prompt("first user message");
+		await waitFor(() => enteredPreflights === 1, "the first prompt's before_agent_start hook");
+		const secondPrompt = currentSession.prompt("second user message");
+		await waitFor(() => enteredPreflights === 2, "the second prompt's before_agent_start hook");
+
+		preflightGates[0]!.resolve();
+		await waitFor(() => providerCalls.length === 1, "the first prompt's provider request");
+		preflightGates[1]!.resolve();
+
+		try {
+			await expect(secondPrompt).resolves.toBeUndefined();
+		} finally {
+			firstProviderResponse.resolve();
+			await Promise.allSettled([firstPrompt, secondPrompt]);
+		}
+		await firstPrompt;
+		await waitFor(() => providerCalls.length >= 2, "the queued second prompt's provider request");
+		const delivered = [...providerCalls.flat(), ...messageTexts(currentSession.messages)];
+		expect(delivered).toContain("first user message");
+		expect(delivered).toContain("second user message");
+	});
+
+	it("idle triggerTurn still starts a new run", async () => {
+		const currentSession = await createSession(0);
+		const wake = currentSession.sendCustomMessage(
+			{ customType: "tau-autonomous-wake", content: "idle wake", display: false },
+			{ triggerTurn: true },
+		);
+		await waitFor(() => providerCalls.length === 1, "the idle wake's provider request");
+		firstProviderResponse.resolve();
+		await wake;
+		await waitFor(() => providerCalls.length >= 1, "the wake's provider request");
+		expect(currentSession.messages.some((message) => message.role === "custom" && message.customType === "tau-autonomous-wake")).toBe(
+			true,
+		);
+	});
+});
