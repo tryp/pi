@@ -13,7 +13,7 @@ const addCacheMissNotice = Reflect.get(InteractiveMode.prototype, "addCacheMissN
 ) => "adjacent" | "tail_fallback" | undefined;
 
 describe("InteractiveMode cache-miss notices", () => {
-	test("persists the actual adjacent placement with the live notice exactly once", () => {
+	test("renders the live notice without persisting a duplicate diagnostic", () => {
 		const previous: AssistantMessage = {
 			role: "assistant",
 			content: [],
@@ -74,11 +74,7 @@ describe("InteractiveMode cache-miss notices", () => {
 
 		expect(chatContainer.children[0]).toBe(summary);
 		expect(chatContainer.children[1]).toBeInstanceOf(Spacer);
-		expect(appendCustomEntry).toHaveBeenCalledTimes(1);
-		expect(appendCustomEntry).toHaveBeenCalledWith(
-			"pi.session_diagnostic",
-			expect.objectContaining({ anchorEntryId: "c", anchorPlacement: "adjacent", missedTokens: 51_000 }),
-		);
+		expect(appendCustomEntry).not.toHaveBeenCalled();
 	});
 
 	test("renders compaction context separately from rebilled tokens immediately after its summary", () => {
