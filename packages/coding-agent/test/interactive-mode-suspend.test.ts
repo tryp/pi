@@ -9,6 +9,11 @@ type FakeUi = {
 
 type HandleCtrlZThis = {
 	ui: FakeUi;
+	isInitialized: boolean;
+	suspendInProgress: boolean;
+	suspendSignalListenerInstalled: boolean;
+	suspendSignalListener: ProcessSignalHandler;
+	installSuspendSignalListener: () => void;
 };
 
 type ProcessSignalHandler = () => void;
@@ -16,6 +21,23 @@ type ProcessSignalHandler = () => void;
 type InteractiveModePrototypeWithHandleCtrlZ = {
 	handleCtrlZ(this: HandleCtrlZThis): void;
 };
+
+// The handler reads isInitialized/suspendInProgress before doing anything and
+// re-arms its SIGTSTP listener through this.installSuspendSignalListener, so a
+// context that omits those fields exercises the early return instead of the
+// behavior under test. Every case built through this helper therefore starts
+// initialized; the guard has its own case below.
+function makeContext(ui: FakeUi, overrides: Partial<HandleCtrlZThis> = {}): HandleCtrlZThis {
+	return {
+		ui,
+		isInitialized: true,
+		suspendInProgress: false,
+		suspendSignalListenerInstalled: false,
+		suspendSignalListener: () => undefined,
+		installSuspendSignalListener: () => undefined,
+		...overrides,
+	};
+}
 
 function callHandleCtrlZ(context: HandleCtrlZThis): void {
 	(interactiveModePrototype as InteractiveModePrototypeWithHandleCtrlZ).handleCtrlZ.call(context);
@@ -35,7 +57,7 @@ describe("InteractiveMode.handleCtrlZ", () => {
 			requestRender: vi.fn(),
 		};
 		const showStatus = vi.fn();
-		const context: HandleCtrlZThis & { showStatus: (message: string) => void } = { ui, showStatus };
+		const context = makeContext(ui, { showStatus } as Partial<HandleCtrlZThis>);
 		const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 		Object.defineProperty(process, "platform", {
 			configurable: true,
@@ -68,7 +90,7 @@ describe("InteractiveMode.handleCtrlZ", () => {
 			stop: vi.fn(),
 			requestRender: vi.fn(),
 		};
-		const context: HandleCtrlZThis = { ui };
+		const context = makeContext(ui);
 		const keepAliveHandle = setTimeout(() => undefined, 0);
 		clearTimeout(keepAliveHandle);
 
@@ -118,7 +140,7 @@ describe("InteractiveMode.handleCtrlZ", () => {
 			stop: vi.fn(),
 			requestRender: vi.fn(),
 		};
-		const context: HandleCtrlZThis = { ui };
+		const context = makeContext(ui);
 		const keepAliveHandle = setTimeout(() => undefined, 0);
 		clearTimeout(keepAliveHandle);
 		const suspendError = new Error("suspend failed");
@@ -145,5 +167,28 @@ describe("InteractiveMode.handleCtrlZ", () => {
 		expect(removeListenerSpy).toHaveBeenCalledWith("SIGINT", expect.any(Function));
 		expect(ui.start).not.toHaveBeenCalled();
 		expect(ui.requestRender).not.toHaveBeenCalled();
+	});
+
+	test("does nothing before initialization and while a suspend is already in progress", () => {
+		const ui: FakeUi = {
+			start: vi.fn(),
+			stop: vi.fn(),
+			requestRender: vi.fn(),
+		};
+		const showStatus = vi.fn();
+		const stopSpy = vi.spyOn(globalThis, "setInterval");
+		const processKillSpy = vi.spyOn(process, "kill");
+
+		(interactiveModePrototype as InteractiveModePrototypeWithHandleCtrlZ).handleCtrlZ.call(
+			makeContext(ui, { isInitialized: false, showStatus } as Partial<HandleCtrlZThis>),
+		);
+		(interactiveModePrototype as InteractiveModePrototypeWithHandleCtrlZ).handleCtrlZ.call(
+			makeContext(ui, { suspendInProgress: true, showStatus } as Partial<HandleCtrlZThis>),
+		);
+
+		expect(ui.stop).not.toHaveBeenCalled();
+		expect(stopSpy).not.toHaveBeenCalled();
+		expect(processKillSpy).not.toHaveBeenCalled();
+		expect(showStatus).not.toHaveBeenCalled();
 	});
 });
