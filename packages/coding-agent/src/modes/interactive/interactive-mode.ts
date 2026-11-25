@@ -66,7 +66,6 @@ import {
 	computeCacheWaste,
 	detectCacheMiss,
 	getCacheMissLabel,
-	recordCacheMissDiagnostic,
 	shouldShowCacheMissNotice,
 } from "../../core/cache-stats.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
@@ -3929,8 +3928,7 @@ export class InteractiveMode {
 			this.session.getCacheMissAttribution?.(),
 		);
 		if (!miss || !shouldShowCacheMissNotice(miss)) return;
-		const anchorPlacement = this.addCacheMissNotice(miss);
-		if (anchorPlacement) recordCacheMissDiagnostic(this.sessionManager, miss, anchorPlacement);
+		this.addCacheMissNotice(miss);
 	}
 
 	private addCacheMissNotice(miss: CacheMiss): "adjacent" | "tail_fallback" | undefined {

@@ -142,7 +142,8 @@ export function recordCacheTelemetryHealthDiagnostic(
 export function recordCacheMissDiagnostic(
 	sink: CacheMissDiagnosticSink,
 	miss: CacheMiss,
-	anchorPlacement: "adjacent" | "tail_fallback",
+	anchorPlacement?: "adjacent" | "tail_fallback" | "core",
+	recordedBy?: "interactive" | "core",
 ): void {
 	sink.appendCustomEntry("pi.session_diagnostic", {
 		timestamp: Date.now(),
@@ -158,7 +159,8 @@ export function recordCacheMissDiagnostic(
 		modelChanged: miss.modelChanged,
 		anchorEntryId: miss.anchorEntryId,
 		attribution: miss.attribution ?? { kind: "unknown" },
-		anchorPlacement,
+		...(anchorPlacement === undefined ? {} : { anchorPlacement }),
+		...(recordedBy === undefined ? {} : { recordedBy }),
 		...(miss.contextBeforeTokens === undefined ? {} : { contextBeforeTokens: miss.contextBeforeTokens }),
 		...(miss.contextAfterTokens === undefined ? {} : { contextAfterTokens: miss.contextAfterTokens }),
 	});

@@ -391,9 +391,22 @@ describe("detectCacheMiss", () => {
 		}
 	});
 
-	it("does not retain telemetry attribution for a miss below the noise floor", () => {
+	it("records core notices only for misses above the noise floor", () => {
+		const appendCustomEntry = vi.fn();
+		const aboveFloor = assistant({ input: 2_000, cacheRead: 98_000, timestamp: 120_000 });
+		const miss = detectCacheMiss([entry(turn1), entry(turn2)], aboveFloor, models);
+		expect(miss).toBeDefined();
+		recordCacheMissDiagnostic({ appendCustomEntry }, miss!, "core", "core");
+		expect(appendCustomEntry).toHaveBeenCalledTimes(1);
+		expect(appendCustomEntry).toHaveBeenCalledWith(
+			"pi.session_diagnostic",
+			expect.objectContaining({ kind: "cache_miss_notice", recordedBy: "core" }),
+		);
+
+		appendCustomEntry.mockClear();
 		const belowFloor = assistant({ input: 1_000, cacheRead: 99_000, timestamp: 120_000 });
-		const miss = detectCacheMiss([entry(turn1), entry(turn2)], belowFloor, models, { kind: "system_prompt_changed" });
-		expect(miss).toBeUndefined();
+		const belowMiss = detectCacheMiss([entry(turn1), entry(turn2)], belowFloor, models);
+		if (belowMiss) recordCacheMissDiagnostic({ appendCustomEntry }, belowMiss, "core", "core");
+		expect(appendCustomEntry).not.toHaveBeenCalled();
 	});
 });

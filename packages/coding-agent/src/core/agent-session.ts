@@ -54,7 +54,7 @@ import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
-import { CACHE_TTL_MS } from "./cache-stats.ts";
+import { CACHE_TTL_MS, detectCacheMiss, recordCacheMissDiagnostic } from "./cache-stats.ts";
 import type { CacheMissAttribution } from "./cache-telemetry.ts";
 import {
 	type CompactionPreparation,
@@ -408,6 +408,7 @@ export class AgentSession {
 	private _autonomousWakeQueueMessages = new Map<AgentMessage, string>();
 	private _nextAutonomousWakeQueueKey = 0;
 	private _userPromptPending = false;
+	private _recordedCacheMissMessages = new WeakSet<AssistantMessage>();
 	private _disposed = false;
 
 	/** Tracks pending steering messages for UI display. Removed when delivered. */
@@ -995,8 +996,25 @@ export class AgentSession {
 				if (event.message.role === "toolResult") {
 					this._filterStaleJobListEntries(event.message);
 				}
+				// Detect before persistence so this message is not compared with itself.
+				const cacheMissEntries =
+					event.message.role === "assistant" &&
+					(event.message as AssistantMessage).stopReason !== "aborted" &&
+					!this._recordedCacheMissMessages.has(event.message as AssistantMessage)
+						? this.sessionManager.getEntries()
+						: undefined;
+				const cacheMiss = cacheMissEntries
+					? detectCacheMiss(cacheMissEntries, event.message as AssistantMessage, this.modelRuntime)
+					: undefined;
+				if (event.message.role === "assistant") this._recordedCacheMissMessages.add(event.message as AssistantMessage);
 				// Regular LLM message - persist as SessionMessageEntry
 				this.sessionManager.appendMessage(event.message);
+				if (cacheMiss) {
+					// detectCacheMiss already applies the noise floor; keep core persistence aligned with the UI notice.
+					const lastEntry = this.sessionManager.getEntries().at(-1);
+					cacheMiss.anchorEntryId = lastEntry?.id;
+					recordCacheMissDiagnostic(this.sessionManager, cacheMiss, "core", "core");
+				}
 			}
 			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 
