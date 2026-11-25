@@ -8,6 +8,7 @@ import {
 	type AssistantMessageEvent,
 	EventStream,
 	getModel,
+	type Message,
 } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentSession } from "../src/core/agent-session.ts";
@@ -111,6 +112,19 @@ describe("AgentSession wake/prompt preflight race", () => {
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: { model, systemPrompt: "Test", tools: [] },
+			convertToLlm: (messages) =>
+				messages.flatMap((message) => {
+					if (message.role !== "custom") return [message as Message];
+					const text =
+						typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+					return [
+						{
+							role: "user",
+							content: [{ type: "text", text: `[${message.customType}] ${text}` }],
+							timestamp: message.timestamp,
+						} as Message,
+					];
+				}),
 			streamFn: (_model, context) => {
 				providerCalls.push(messageTexts(context.messages));
 				const callIndex = providerCalls.length - 1;
