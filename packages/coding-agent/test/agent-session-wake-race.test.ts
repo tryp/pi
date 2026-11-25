@@ -183,8 +183,11 @@ describe("AgentSession wake/prompt preflight race", () => {
 			firstProviderResponse.resolve();
 			await Promise.allSettled([prompt, wake]);
 		}
-		await waitFor(() => providerCalls.some((texts) => texts.includes("wake")), "the wake message reaching the provider");
-		expect(providerCalls.some((texts) => texts.includes("user message"))).toBe(true);
+		await waitFor(
+			() => providerCalls.some((texts) => texts.some((text) => text.includes("wake"))),
+			"the wake message reaching the provider",
+		);
+		expect(providerCalls.some((texts) => texts.some((text) => text.includes("user message")))).toBe(true);
 	});
 
 	it("a second user prompt that loses the preflight race queues instead of throwing", async () => {
