@@ -2180,6 +2180,20 @@ export class AgentSession {
 
 		preflightResult?.(true);
 		try {
+			if (this.isStreaming || this._isAgentSettling) {
+				// A second wake can win during preflight and trigger "Agent is already processing a prompt".
+				// Queued AgentMessages are persisted by _handleAgentEvent on message_end, as when run directly.
+				const queueAgent = getAgentQueueCompatibility(this.agent);
+				for (const message of messages) {
+					if (options?.streamingBehavior === "followUp") {
+						queueAgent.followUp(message);
+					} else {
+						queueAgent.steer(message);
+					}
+				}
+				this._queuedMessageWakePending = true;
+				return;
+			}
 			await this._runAgentPrompt(messages);
 		} finally {
 			this._userPromptPending = false;
@@ -2340,9 +2354,10 @@ export class AgentSession {
 	/**
 	 * Send a custom message to the session. Creates a CustomMessageEntry.
 	 *
-	 * Handles four cases:
+	 * Handles five cases:
 	 * - Streaming: queues message, processed when loop pulls from queue
 	 * - Streaming + triggerTurn false: appended to state/session once the current turn ends
+	 * - Prompt preflight pending + triggerTurn: queues onto the pending run or its wake continuation
 	 * - Not streaming + triggerTurn: appends to state/session, starts new turn
 	 * - Not streaming + no trigger: appends to state/session, no turn
 	 *
@@ -2398,6 +2413,26 @@ export class AgentSession {
 			this._autonomousWakeQueueKeys.add(queueKey);
 			this._autonomousWakeQueueMessages.set(appMessage, queueKey);
 			this._queuedMessageWakePending = true;
+		} else if (options?.triggerTurn && this._userPromptPending) {
+			// A second wake in the prompt preflight gap used to throw "Agent is already processing a prompt".
+			const wakeGeneration = this._queuedMessageWakeGeneration;
+			const autonomousQueueKey =
+				wakeGeneration === undefined
+					? undefined
+					: (options.queueKey ??
+					  `agent-session-autonomous-wake-${wakeGeneration}-${this._nextAutonomousWakeQueueKey++}`);
+			const queueKey = options.queueKey ?? autonomousQueueKey;
+			const queueAgent = getAgentQueueCompatibility(this.agent);
+			if (options.deliverAs === "followUp") {
+				queueAgent.followUp(appMessage, queueKey);
+			} else {
+				queueAgent.steer(appMessage, queueKey);
+			}
+			if (autonomousQueueKey !== undefined) {
+				this._autonomousWakeQueueKeys.add(autonomousQueueKey);
+				this._autonomousWakeQueueMessages.set(appMessage, autonomousQueueKey);
+				this._queuedMessageWakePending = true;
+			}
 		} else if (options?.triggerTurn) {
 			await this._runAgentPrompt(appMessage);
 		} else if (this.isStreaming) {
