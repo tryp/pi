@@ -129,6 +129,47 @@ import { addUsageToTotals, createUsageTotals } from "./usage-totals.ts";
 
 const DEFAULT_COMPACTION_EXIT_WAIT_MS = 120_000;
 
+/**
+ * Tokens that must have been added since the last pre-send compaction before the
+ * cache-expiry preflight may compact again.
+ *
+ * The preflight exists to avoid re-sending a large stale context, so repeating it
+ * for a small append pays a summary and a rewritten prefix while saving nothing.
+ * Measured on 1,000 sessions: growth between rapid compaction pairs is 52,432
+ * assistant input tokens per turn at p50, while a delivery or wake adds hundreds
+ * to a few thousand tokens. 10,000 sits between the two: a delivered message
+ * cannot re-arm the preflight, and a real turn of work still can.
+ */
+const CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS = 10_000;
+
+type PreSendCompactionMark = { length: number; lastMessage: AgentMessage | null; estimatedTokens: number };
+
+/**
+ * Whether the message list since the last pre-send compaction is the same
+ * compacted prefix plus appended content, and if so how many tokens that content
+ * added. Reference identity is enough: the array is append-only between
+ * compactions, so if the last compacted message is still at its index, everything
+ * before it is unchanged. When the prefix did change, the repeat is not ours to
+ * suppress and the caller proceeds as before.
+ *
+ * Module-level rather than a method so the tests can exercise it against the
+ * partial session surfaces they build.
+ */
+export function preSendCompactionRepeat(
+	mark: PreSendCompactionMark | null,
+	messages: AgentMessage[],
+	estimatedTokens: number,
+): { prefixUnchanged: boolean; growthTokens: number } {
+	if (mark === null) return { prefixUnchanged: false, growthTokens: 0 };
+	const anchored =
+		mark.length > 0 && messages.length >= mark.length && messages[mark.length - 1] === mark.lastMessage;
+	if (!anchored) return { prefixUnchanged: false, growthTokens: 0 };
+	return {
+		prefixUnchanged: true,
+		growthTokens: Math.max(0, estimatedTokens - mark.estimatedTokens),
+	};
+}
+
 // ============================================================================
 // Skill Block Parsing
 // ============================================================================
@@ -452,7 +493,19 @@ export class AgentSession {
 	 * Message count at the last pre-send compaction, so a request that already
 	 * compacted does not compact again until new messages arrive.
 	 */
-	private _lastPreSendCompactionLength = -1;
+	/**
+	 * What the last pre-send compaction left behind, used to decide whether a repeat
+	 * compaction would rewrite the context for nothing.
+	 *
+	 * Identity is the compacted *prefix*, not its length: a delivery, job wake or
+	 * subagent result appends a message, and comparing lengths made every one of
+	 * those count as "new work" even when it added a few hundred tokens. Measured on
+	 * 1,000 sessions: 3,717 pairs of compactions within 10 completed turns, 53% of
+	 * the second ones cache-expiry, and 605 of 771 threshold repeats fired with zero
+	 * completed turns. Growth between pair members is 52,432 input tokens/turn at
+	 * p50, so a floor below that keeps real work eligible while a delivery is not.
+	 */
+	private _lastPreSendCompactionMark: PreSendCompactionMark | null = null;
 	private _reportedDefaultCompactionWindows = new Set<string>();
 	private _reportedReserveDominatedCompactionTriggers = new Set<string>();
 	private _reportedReserveClampedCompactionTriggers = new Set<string>();
@@ -945,7 +998,9 @@ export class AgentSession {
 		if (event.type === "message_start" && event.message.role === "user") {
 			this._overflowRecoveryAttempted = false;
 			this._overflowRecoveryOutcome = "none";
-			this._lastPreSendCompactionLength = -1;
+			// Deliberately no mark reset here. A delivery or wake arrives as a user
+			// message, so clearing the mark on every message_start was the second way a
+			// trivial append re-armed the compaction that rewrites the prefix.
 			const messageText = contentText(event.message.content, "");
 			if (messageText) {
 				// Check steering queue first
@@ -1713,7 +1768,7 @@ export class AgentSession {
 			| "below-min-tokens"
 			| "compaction-disabled"
 			| "compacting"
-			| "already-compacted"
+			| "below-growth-floor"
 			| "no-extension-compactor"
 			| null = null;
 		if (!cacheExpiryPreflight) skippedReason = "setting-disabled";
@@ -1722,8 +1777,16 @@ export class AgentSession {
 		else if (estimatedTokens < cacheExpiryPreflightMinTokens) skippedReason = "below-min-tokens";
 		else if (!settings.enabled) skippedReason = "compaction-disabled";
 		else if (this.isCompacting) skippedReason = "compacting";
-		else if (messages.length === this._lastPreSendCompactionLength) skippedReason = "already-compacted";
-		else if (!this._extensionRunner.hasHandlers("session_before_compact")) {
+		else {
+			const repeat = preSendCompactionRepeat(this._lastPreSendCompactionMark, messages, estimatedTokens);
+			// One reason, not two: an exact-zero-growth case is unreachable because the
+			// estimate includes the system prompt, so a strict zero is estimate jitter
+			// rather than a distinguishable state.
+			if (repeat.prefixUnchanged && repeat.growthTokens < CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS) {
+				skippedReason = "below-growth-floor";
+			}
+		}
+		if (skippedReason === null && !this._extensionRunner.hasHandlers("session_before_compact")) {
 			skippedReason = "no-extension-compactor";
 		}
 
@@ -1742,15 +1805,20 @@ export class AgentSession {
 			}
 			const compacted = this.agent.state.messages;
 			if (fired && compacted !== messages) {
-				this._lastPreSendCompactionLength = compacted.length;
 				tokensAfter = estimateProviderContextTokens(
 					compacted,
 					this.agent.state.systemPrompt,
 					this.agent.state.tools,
 				).tokens;
+				this._lastPreSendCompactionMark = {
+					length: compacted.length,
+					lastMessage: compacted[compacted.length - 1] ?? null,
+					estimatedTokens: tokensAfter,
+				};
 				savedTokens = estimatedTokens - tokensAfter;
 			}
 		}
+		const repeat = preSendCompactionRepeat(this._lastPreSendCompactionMark, messages, estimatedTokens);
 		this._appendDiagnostic({
 			kind: "cache_expiry_preflight",
 			idleMs,
@@ -1761,6 +1829,9 @@ export class AgentSession {
 			skippedReason,
 			tokensAfter,
 			savedTokens,
+			prefixUnchanged: repeat.prefixUnchanged,
+			growthTokensSinceCompaction: repeat.growthTokens,
+			minGrowthTokens: CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS,
 			model: this.model?.id ?? null,
 			provider: this.model?.provider ?? null,
 		});
@@ -1772,7 +1843,7 @@ export class AgentSession {
 			this.model?.contextWindow ?? 0,
 			settings,
 		);
-		if (messages.length === this._lastPreSendCompactionLength) return undefined;
+		if (repeat.prefixUnchanged && repeat.growthTokens < CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS) return undefined;
 		if (estimatedTokens < borderlineFraction * trigger) return undefined;
 
 		// `_runAutoCompaction` rewrites agent state from the new session context, so a
@@ -1783,7 +1854,15 @@ export class AgentSession {
 		await this._runAutoCompaction("threshold", false);
 		const compacted = this.agent.state.messages;
 		if (compacted === messages) return undefined;
-		this._lastPreSendCompactionLength = compacted.length;
+		this._lastPreSendCompactionMark = {
+			length: compacted.length,
+			lastMessage: compacted[compacted.length - 1] ?? null,
+			estimatedTokens: estimateProviderContextTokens(
+				compacted,
+				this.agent.state.systemPrompt,
+				this.agent.state.tools,
+			).tokens,
+		};
 		return compacted;
 	}
 

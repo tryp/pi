@@ -387,7 +387,7 @@ describe("usage-backed provider context estimate", () => {
 			_lastCacheMissReferenceTimestamp: () => undefined,
 			_appendDiagnostic: () => {},
 			agent: { state: context },
-			_lastPreSendCompactionLength: -1,
+			_lastPreSendCompactionMark: null,
 			_runAutoCompaction: async () => {
 				compactions++;
 			},

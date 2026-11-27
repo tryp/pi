@@ -150,7 +150,14 @@ function fakeSession(options: {
 		_emit: (event: Record<string, unknown>) => {
 			emitted.push(event);
 		},
-		_lastPreSendCompactionLength: options.alreadyCompacted ? options.messages.length : -1,
+		_lastPreSendCompactionMark: options.alreadyCompacted
+			? {
+					length: options.messages.length,
+					lastMessage: options.messages[options.messages.length - 1] ?? null,
+					// "Already compacted" means nothing was added since, so growth is zero.
+					estimatedTokens: estimate(options.messages, options.tools ?? []),
+				}
+			: null,
 		_emitSessionCompactFailed: async (event: Record<string, unknown>) => {
 			failedEvents.push(event);
 		},
@@ -303,8 +310,7 @@ describe("pre-send compaction gate", () => {
 		expect(compacted).toBeUndefined();
 	});
 
-	it("does not compact twice for the same post-compaction message list", async () => {
-		const messages = [userMessage("m".repeat(4_000))];
+	it("does not compact twice for the same post-compaction message list", async () => {		const messages = [userMessage("m".repeat(4_000))];
 		const size = estimate(messages);
 		const calls: Array<[string, boolean]> = [];
 		const { session } = fakeSession({ messages, maxContextTokens: Math.ceil(size / 0.95), compactionCalls: calls });
@@ -364,6 +370,73 @@ describe("pre-send compaction gate", () => {
 			provider: "anthropic",
 		});
 		expect(diagnostics[0].savedTokens).toBeGreaterThan(0);
+	});
+
+	it("does not re-arm the cache-expiry preflight for a delivered message above the size floor", async () => {
+		// Post-compaction context that is still above cacheExpiryPreflightMinTokens, i.e.
+		// the p90 shape (retained tail 46k + summary 30k). Here a delivery that appends a
+		// few hundred tokens used to change the message count and re-arm the preflight.
+		const messages = [userMessage("m".repeat(60_000 * 4))];
+		const calls: Array<[string, boolean]> = [];
+		const { session, diagnostics } = fakeSession({
+			messages,
+			cacheExpiryPreflight: true,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS,
+			compactionCalls: calls,
+		});
+		const retained = userMessage("r".repeat(60_000 * 4));
+		session._runAutoCompaction = async (reason: string, willRetry: boolean) => {
+			calls.push([reason, willRetry]);
+			session._cacheExpiryPreflightOutcome = "compacted";
+			session.agent.state.messages = [retained];
+			return true;
+		};
+
+		expect(await internals.compactBeforeSubmit.call(session as unknown as SessionInternals)).toEqual([retained]);
+		expect(calls).toEqual([["cache-expiry", false]]);
+
+		// A delivery arrives as a user message and appends. It is not new work.
+		session.agent.state.messages = [...session.agent.state.messages, userMessage("New intercom message above.")];
+
+		expect(await internals.compactBeforeSubmit.call(session as unknown as SessionInternals)).toBeUndefined();
+		expect(calls).toHaveLength(1);
+		expect(diagnostics.at(-1)).toMatchObject({
+			fired: false,
+			skippedReason: "below-growth-floor",
+			prefixUnchanged: true,
+			minGrowthTokens: 10_000,
+		});
+	});
+
+	it("still compacts for cache expiry when real work was added since the last compaction", async () => {
+		const messages = [userMessage("m".repeat(60_000 * 4))];
+		const calls: Array<[string, boolean]> = [];
+		const { session } = fakeSession({
+			messages,
+			cacheExpiryPreflight: true,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS,
+			compactionCalls: calls,
+		});
+		const retained = userMessage("r".repeat(60_000 * 4));
+		session._runAutoCompaction = async (reason: string, willRetry: boolean) => {
+			calls.push([reason, willRetry]);
+			session._cacheExpiryPreflightOutcome = "compacted";
+			session.agent.state.messages = [retained];
+			return true;
+		};
+
+		expect(await internals.compactBeforeSubmit.call(session as unknown as SessionInternals)).toEqual([retained]);
+
+		// Substantial new content: well above the growth floor.
+		session.agent.state.messages = [...session.agent.state.messages, userMessage("w".repeat(80_000 * 4))];
+
+		expect(await internals.compactBeforeSubmit.call(session as unknown as SessionInternals)).toEqual([retained]);
+		expect(calls).toEqual([
+			["cache-expiry", false],
+			["cache-expiry", false],
+		]);
 	});
 
 	it("skips cache-expiry preflight without a session_before_compact handler", async () => {
@@ -468,9 +541,12 @@ describe("pre-send compaction gate", () => {
 			enabled: true,
 		},
 		{
-			label: "already compacted",
+			// Renamed from "already-compacted": identity is now the compacted prefix plus
+			// a growth floor, not an exact message count, so the reason states the rule
+			// that actually fired.
+			label: "below the growth floor",
 			options: { priorRequestTimestamp: Date.now() - CACHE_TTL_MS, alreadyCompacted: true },
-			reason: "already-compacted",
+			reason: "below-growth-floor",
 		},
 		{
 			label: "compaction in progress",
