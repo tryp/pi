@@ -449,7 +449,7 @@ export class AgentSession {
 	private _autonomousWakeQueueMessages = new Map<AgentMessage, string>();
 	private _nextAutonomousWakeQueueKey = 0;
 	private _userPromptPending = false;
-	private _wakeDeliveryCounts: Partial<Record<"nextTurn" | "streaming" | "settling" | "preflight_gap", number>> = {};
+	private _wakeDeliveryCounts: Partial<Record<"nextTurn" | "streaming" | "settling" | "preflight_gap" | "idle", number>> = {};
 	private _recordedCacheMissMessages = new WeakSet<AssistantMessage>();
 	private _disposed = false;
 
@@ -767,7 +767,7 @@ export class AgentSession {
 		}
 	}
 
-	private _recordWakeDelivery(site: "nextTurn" | "streaming" | "settling" | "preflight_gap"): void {
+	private _recordWakeDelivery(site: "nextTurn" | "streaming" | "settling" | "preflight_gap" | "idle"): void {
 		this._wakeDeliveryCounts[site] = (this._wakeDeliveryCounts[site] ?? 0) + 1;
 	}
 
@@ -2560,7 +2560,19 @@ export class AgentSession {
 				this._queuedMessageWakePending = true;
 			}
 		} else if (options?.triggerTurn) {
-			await this._runAgentPrompt(appMessage);
+			this._recordWakeDelivery("idle");
+			try {
+				await this._runAgentPrompt(appMessage);
+			} catch (error) {
+				this._appendDiagnostic({
+					kind: "wake_delivery",
+					dropped: true,
+					site: "idle",
+					deliverAs: options.deliverAs ?? null,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				throw error;
+			}
 		} else if (this.isStreaming) {
 			// Appending now would put the message between an assistant tool call and its
 			// result, which providers that validate message order reject on replay. Defer

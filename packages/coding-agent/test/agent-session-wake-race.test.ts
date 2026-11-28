@@ -279,6 +279,10 @@ describe("AgentSession wake/prompt preflight race", () => {
 
 	it("idle triggerTurn still starts a new run", async () => {
 		const currentSession = await createSession(0);
+		let sawAgentEnd = false;
+		currentSession.subscribe((event) => {
+			if (event.type === "agent_end") sawAgentEnd = true;
+		});
 		const wake = currentSession.sendCustomMessage(
 			{ customType: "tau-autonomous-wake", content: "idle wake", display: false },
 			{ triggerTurn: true },
@@ -290,5 +294,47 @@ describe("AgentSession wake/prompt preflight race", () => {
 		expect(currentSession.messages.some((message) => message.role === "custom" && message.customType === "tau-autonomous-wake")).toBe(
 			true,
 		);
+		expect(sawAgentEnd).toBe(true);
+		const wakeDiagnostics = currentSession.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+			.map((entry) => entry.type === "custom" ? entry.data : undefined)
+			.filter((data): data is { kind: string; counts?: Record<string, number> } =>
+				typeof data === "object" && data !== null && "kind" in data && data.kind === "wake_delivery",
+			);
+		expect(wakeDiagnostics).toEqual([
+			{ timestamp: expect.any(Number), kind: "wake_delivery", counts: { idle: 1 } },
+		]);
+	});
+
+	it("records and rethrows a rejected idle triggerTurn delivery", async () => {
+		const currentSession = await createSession(0);
+		const failure = new Error("Agent is already processing a prompt");
+		Object.defineProperty(currentSession, "_runAgentPrompt", { value: async () => { throw failure; } });
+
+		await expect(
+			currentSession.sendCustomMessage(
+				{ customType: "tau-autonomous-wake", content: "rejected wake", display: false },
+				{ triggerTurn: true, deliverAs: "followUp" },
+			),
+		).rejects.toBe(failure);
+
+		const diagnostics = currentSession.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+			.map((entry) => entry.type === "custom" ? entry.data : undefined)
+			.filter((data): data is { kind: string; dropped?: boolean; site?: string; deliverAs?: string | null; error?: string } =>
+				typeof data === "object" && data !== null && "kind" in data && data.kind === "wake_delivery",
+			);
+		expect(diagnostics).toEqual([
+			{
+				timestamp: expect.any(Number),
+				kind: "wake_delivery",
+				dropped: true,
+				site: "idle",
+				deliverAs: "followUp",
+				error: failure.message,
+			},
+		]);
 	});
 });
