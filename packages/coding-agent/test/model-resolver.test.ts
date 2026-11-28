@@ -16,6 +16,7 @@ import {
 	getStaleExactPatterns,
 	parseModelPattern,
 	pruneStaleEnabledModels,
+	selectCatalogModel,
 	resolveCliModel,
 	resolveModelScope,
 	resolveModelScopeWithDiagnostics,
@@ -895,6 +896,17 @@ describe("default model selection", () => {
 		expect(defaultModelPerProvider["minimax-cn"]).toBe("MiniMax-M2.7");
 		expect(defaultModelPerProvider.cerebras).toBe("gpt-oss-120b");
 		expect(defaultModelPerProvider["ant-ling"]).toBe("Ring-2.6-1T");
+	});
+
+	test("absent catalog preference falls back to a catalog model", () => {
+		const catalog = getBuiltinModels("cloudflare-ai-gateway");
+		expect(selectCatalogModel(catalog, "not-in-catalog")).toBe(catalog[0]);
+	});
+
+	test("present catalog preference is honored", () => {
+		const catalog = getBuiltinModels("cloudflare-ai-gateway");
+		const preferred = catalog.at(-1)!;
+		expect(selectCatalogModel(catalog, preferred.id)).toBe(preferred);
 	});
 
 	test("built-in defaults exist in generated provider catalogs", () => {

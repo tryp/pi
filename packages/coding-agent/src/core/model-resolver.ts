@@ -15,6 +15,7 @@ import chalk from "chalk";
 import { minimatch } from "minimatch";
 import { isValidThinkingLevel } from "../cli/args.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
+import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ModelRuntime } from "./model-runtime.ts";
 
 /** Default model IDs for each known provider */
@@ -39,7 +40,7 @@ export const defaultModelPerProvider: Record<KnownProvider, string> = {
 	cerebras: "gpt-oss-120b",
 	zai: "glm-5.3",
 	"zai-coding-cn": "glm-5.3",
-	mistral: "devstral-medium-latest",
+	mistral: "mistral-medium-latest",
 	minimax: "MiniMax-M2.7",
 	"minimax-cn": "MiniMax-M2.7",
 	moonshotai: "kimi-k2.6",
@@ -48,11 +49,11 @@ export const defaultModelPerProvider: Record<KnownProvider, string> = {
 	fireworks: "accounts/fireworks/models/kimi-k3",
 	together: "moonshotai/Kimi-K3",
 	baseten: "zai-org/GLM-5.2",
-	opencode: "kimi-k2.6",
+	opencode: "kimi-k2.7-code",
 	"opencode-go": "kimi-k3",
 	"kimi-coding": "kimi-for-coding",
-	"cloudflare-workers-ai": "@cf/moonshotai/kimi-k2.6",
-	"cloudflare-ai-gateway": "workers-ai/@cf/moonshotai/kimi-k2.6",
+	"cloudflare-workers-ai": "@cf/meta/llama-4-scout-17b-16e-instruct",
+	"cloudflare-ai-gateway": "workers-ai/@cf/meta/llama-4-scout-17b-16e-instruct",
 	"qwen-token-plan": "qwen3.7-max",
 	"qwen-token-plan-cn": "qwen3.7-max",
 	"qwen-token-plan-individual": "qwen3.8-max",
@@ -211,6 +212,21 @@ export function getFallbackCounters(): ReadonlyMap<string, number> {
 	return fallbackCounters;
 }
 
+export function selectCatalogModel(models: readonly Model<Api>[], preferredId?: string): Model<Api> | undefined {
+	return (preferredId ? models.find((model) => model.id === preferredId) : undefined) ??
+		models.find((model) => (model as Model<Api> & { default?: boolean }).default) ??
+		models[0];
+}
+
+export function getProviderDefaultModel(provider: KnownProvider, providerModels: Model<Api>[]): Model<Api> | undefined {
+	if (providerModels.length === 0) return undefined;
+	const catalogModels = getBuiltinProviders().includes(provider as (typeof getBuiltinProviders extends () => (infer P)[] ? P : never))
+		? getBuiltinModels(provider as Parameters<typeof getBuiltinModels>[0])
+		: [];
+	const catalogChoice = selectCatalogModel(catalogModels, defaultModelPerProvider[provider]);
+	return (catalogChoice && providerModels.find((m) => m.id === catalogChoice.id)) ?? providerModels[0];
+}
+
 function registerFallback<T extends Model<Api>>(model: T, metadata: FallbackMetadata): T {
 	synthesizedFallbacks.set(model, metadata);
 	return model;
@@ -224,8 +240,7 @@ function buildFallbackModel(
 	const providerModels = availableModels.filter((m) => m.provider === provider);
 	if (providerModels.length === 0) return undefined;
 
-	const defaultId = defaultModelPerProvider[provider as KnownProvider];
-	const baseModel = (defaultId ? providerModels.find((m) => m.id === defaultId) : undefined) ?? providerModels[0];
+	const baseModel = getProviderDefaultModel(provider as KnownProvider, providerModels);
 	if (!baseModel) return undefined;
 
 	const metadata: FallbackMetadata = {
@@ -800,11 +815,10 @@ export async function findInitialModel(options: {
 	if (availableModels.length > 0) {
 		// Try to find a default model from known providers
 		for (const provider of Object.keys(defaultModelPerProvider) as KnownProvider[]) {
-			const defaultId = defaultModelPerProvider[provider];
-			const match = availableModels.find((m) => m.provider === provider && m.id === defaultId);
-			if (match) {
-				return { model: match, thinkingLevel: DEFAULT_THINKING_LEVEL, fallbackMessage: undefined };
-			}
+			const providerModels = availableModels.filter((m) => m.provider === provider);
+			if (providerModels.length === 0) continue;
+			const match = getProviderDefaultModel(provider, providerModels);
+			if (match) return { model: match, thinkingLevel: DEFAULT_THINKING_LEVEL, fallbackMessage: undefined };
 		}
 
 		// If no default found, use first available
