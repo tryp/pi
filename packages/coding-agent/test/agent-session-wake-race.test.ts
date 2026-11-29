@@ -256,6 +256,23 @@ describe("AgentSession wake/prompt preflight race", () => {
 		expect(diagnostics).toEqual([{ timestamp: expect.any(Number), kind: "wake_delivery", dropped: true, site: "settling", deliverAs: "followUp" }]);
 	});
 
+	it("records a dropped disposed wake", async () => {
+		const currentSession = await createSession(0);
+		currentSession.dispose();
+		await currentSession.sendCustomMessage(
+			{ customType: "tau-autonomous-wake", content: "disposed wake", display: false },
+			{ triggerTurn: true, deliverAs: "followUp" },
+		);
+		const diagnostics = currentSession.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+			.map((entry) => entry.type === "custom" ? entry.data : undefined)
+			.filter((data): data is { kind: string; dropped?: boolean; site?: string } =>
+				typeof data === "object" && data !== null && "kind" in data && data.kind === "wake_delivery",
+			);
+		expect(diagnostics).toEqual([{ timestamp: expect.any(Number), kind: "wake_delivery", dropped: true, site: "disposed", deliverAs: "followUp" }]);
+	});
+
 	it("core records cache misses only above the noise floor without a TUI", async () => {
 		for (const [missedTokens, expectedCount] of [[2_048, 1], [512, 0]] as const) {
 			const currentSession = await createSession(0, missedTokens);
