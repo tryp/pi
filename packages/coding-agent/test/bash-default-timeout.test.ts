@@ -1,11 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
 	createBashTool,
 	createLocalBashOperations,
+	formatShellCall,
 	DEFAULT_BASH_TIMEOUT_MS,
 	resolveDefaultBashTimeoutMs,
 } from "../src/core/tools/bash.ts";
 import { killProcessTree } from "../src/utils/shell.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+
+function formatUncoloredShellCall(args: Parameters<typeof formatShellCall>[0]): string {
+	return formatShellCall(args, "$").replace(/\u001b\[[0-9;]*m/g, "");
+}
 
 /**
  * Regression: a foreground bash command with no explicit timeout must not run
@@ -18,6 +24,41 @@ import { killProcessTree } from "../src/utils/shell.ts";
  * (it keeps running; the caller is unblocked and woken) — it is NOT killed.
  * Only an explicit `timeout` parameter kills on elapse.
  */
+describe("bash call label timeout", () => {
+	beforeAll(() => initTheme());
+	it("labels extension backgroundAfter instead of the core default", () => {
+		expect(formatUncoloredShellCall({ command: "make land", backgroundAfter: 900 })).toBe(
+			"$ make land (backgrounds after 900s)",
+		);
+	});
+
+	it("prefers an explicit kill timeout over backgroundAfter", () => {
+		expect(formatUncoloredShellCall({ command: "make land", timeout: 30, backgroundAfter: 900 })).toBe(
+			"$ make land (timeout 30s)",
+		);
+	});
+
+	it("uses the default timeout when backgroundAfter is missing or malformed", () => {
+		expect(formatUncoloredShellCall({ command: "make land" })).toBe("$ make land (backgrounds after 240s)");
+		for (const backgroundAfter of ["900", null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+			expect(formatUncoloredShellCall({ command: "make land", backgroundAfter: backgroundAfter as number })).toBe(
+				"$ make land (backgrounds after 240s)",
+			);
+		}
+	});
+
+	it("uses the environment default when backgroundAfter is missing", () => {
+		const saved = process.env.PI_BASH_DEFAULT_TIMEOUT_MS;
+		process.env.PI_BASH_DEFAULT_TIMEOUT_MS = "5000";
+		try {
+			expect(formatUncoloredShellCall({ command: "make land" })).toBe("$ make land (backgrounds after 5s)");
+		} finally {
+			if (saved === undefined) delete process.env.PI_BASH_DEFAULT_TIMEOUT_MS;
+			else process.env.PI_BASH_DEFAULT_TIMEOUT_MS = saved;
+		}
+	});
+});
+
 describe("bash default timeout (stall regression)", () => {
 	it("defaults to 4 minutes", () => {
 		expect(resolveDefaultBashTimeoutMs({} as NodeJS.ProcessEnv)).toBe(DEFAULT_BASH_TIMEOUT_MS);

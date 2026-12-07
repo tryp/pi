@@ -340,17 +340,26 @@ function formatDuration(ms: number): string {
 	return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function formatShellCall(args: { command?: string; timeout?: number } | undefined, prompt: string): string {
+export function formatShellCall(
+	args: { command?: string; timeout?: number; backgroundAfter?: number } | undefined,
+	prompt: string,
+): string {
 	const command = str(args?.command);
 	const timeout = args?.timeout as number | undefined;
 	// Resolve the env default so an operator-set PI_BASH_DEFAULT_TIMEOUT_MS
 	// renders its real value, not the hardcoded 240s. An explicit timeout is
-	// a kill bound; the default budget detaches a still-running command to
-	// the background instead of killing it.
-	const effectiveTimeout = timeout ?? resolveDefaultBashTimeoutMs() / 1000;
+	// a kill bound; otherwise backgroundAfter is the renderer's handoff estimate.
+	const backgroundAfter = args?.backgroundAfter;
+	const effectiveTimeout =
+		timeout ??
+		(typeof backgroundAfter === "number" && Number.isFinite(backgroundAfter) && backgroundAfter > 0
+			? backgroundAfter
+			: resolveDefaultBashTimeoutMs() / 1000);
 	const timeoutSuffix = theme.fg(
 		"muted",
-		timeout ? ` (timeout ${effectiveTimeout}s)` : ` (backgrounds after ${effectiveTimeout}s)`,
+		timeout !== undefined
+			? ` (timeout ${effectiveTimeout}s)`
+			: ` (backgrounds after ${effectiveTimeout}s)`,
 	);
 	const commandDisplay = command === null ? invalidArgText(theme) : command ? command : theme.fg("toolOutput", "...");
 	return theme.fg("toolTitle", theme.bold(`${prompt} ${commandDisplay}`)) + timeoutSuffix;
