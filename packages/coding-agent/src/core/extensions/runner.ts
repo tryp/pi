@@ -115,6 +115,13 @@ const buildBuiltinKeybindings = (resolvedKeybindings: KeybindingsConfig): BuiltI
 	return builtinKeybindings;
 };
 
+export interface ActiveEmitProgress {
+	event: string;
+	extensionPath: string;
+	handlerIndex: number;
+	startedAt: number;
+}
+
 /** Combined result from all before_agent_start handlers */
 interface BeforeAgentStartCombinedResult {
 	messages?: NonNullable<BeforeAgentStartEventResult["message"]>[];
@@ -298,6 +305,7 @@ export class ExtensionRunner {
 	private shortcutDiagnostics: ResourceDiagnostic[] = [];
 	private commandDiagnostics: ResourceDiagnostic[] = [];
 	private staleMessage: string | undefined;
+	private _activeEmit: ActiveEmitProgress | undefined;
 	private uiPromptDepth = 0;
 	private activeUIPrompt: { kind: UIPromptKind; title?: string } | undefined;
 
@@ -854,6 +862,11 @@ export class ExtensionRunner {
 		return context;
 	}
 
+	/** Handler emit() is currently awaiting; undefined when idle. Read by the agent_settled watchdog for hung-handler attribution. */
+	getActiveEmit(): ActiveEmitProgress | undefined {
+		return this._activeEmit;
+	}
+
 	private isSessionBeforeEvent(event: RunnerEmitEvent): event is SessionBeforeEvent {
 		return (
 			event.type === "session_before_switch" ||
@@ -871,7 +884,14 @@ export class ExtensionRunner {
 			const handlers = ext.handlers.get(event.type);
 			if (!handlers || handlers.length === 0) continue;
 
-			for (const handler of handlers) {
+			for (const [handlerIndex, handler] of handlers.entries()) {
+				const handlerStartedAt = Date.now();
+				this._activeEmit = {
+					event: event.type,
+					extensionPath: ext.path,
+					handlerIndex,
+					startedAt: handlerStartedAt,
+				};
 				try {
 					const handlerResult = await handler(event, ctx);
 
@@ -890,6 +910,8 @@ export class ExtensionRunner {
 						error: message,
 						stack,
 					});
+				} finally {
+					if (this._activeEmit?.startedAt === handlerStartedAt) this._activeEmit = undefined;
 				}
 			}
 		}

@@ -293,6 +293,8 @@ export interface AgentSessionConfig {
 	onCacheOperationAnnotation?: (annotation: unknown, handlerIndex: number, durationMs: number) => void;
 	/** Session start event metadata emitted when extensions bind to this runtime. */
 	sessionStartEvent?: SessionStartEvent;
+	/** Ceiling in ms for the agent_settled extension emission. When exceeded the emission is abandoned, a pi.session_diagnostic entry (kind "agent_settle_watchdog") is appended, and settle completes so queued wake messages still flush. Default 30000; 0 disables. */
+	settleWatchdogMs?: number;
 }
 
 export interface ExtensionBindings {
@@ -411,6 +413,9 @@ export function isContextGuardRefusal(message: AssistantMessage): boolean {
 // Constants
 // ============================================================================
 
+// Safety ceiling; heaviest observed settle (pi-subagents pending-results sweep over a 24k-entry session, 2026-12-11) completed in under 0.1s; the trip diagnostic allows re-tuning.
+const DEFAULT_SETTLE_WATCHDOG_MS = 30_000;
+
 // ============================================================================
 // AgentSession Class
 // ============================================================================
@@ -430,6 +435,7 @@ export class AgentSession {
 	) => void;
 
 	private _scopedModels: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>;
+	private _settleWatchdogMs: number;
 
 	// Event subscription state
 	private _unsubscribeAgent?: () => void;
@@ -577,6 +583,7 @@ export class AgentSession {
 		this._disposeCacheTelemetry = config.disposeCacheTelemetry;
 		this._onCacheOperationAnnotation = config.onCacheOperationAnnotation;
 		this._scopedModels = config.scopedModels ?? [];
+		this._settleWatchdogMs = config.settleWatchdogMs ?? DEFAULT_SETTLE_WATCHDOG_MS;
 		this._resourceLoader = config.resourceLoader;
 		this._customTools = config.customTools ?? [];
 		this._cwd = config.cwd;
@@ -960,8 +967,44 @@ export class AgentSession {
 		this._agentSettlingWakeGeneration = settlementGeneration;
 		this._isAgentRunActive = false;
 		try {
-			await runner.emit({ type: "agent_settled" });
-			if (runner === this._extensionRunner) this._emit({ type: "agent_settled" });
+			if (this._settleWatchdogMs > 0) {
+				// Only agent_settled is bounded: a hang here parks the session's idle/wake state
+				// machine (isIdle stays true while settling), so every followUp wake path silently
+				// parks with it. Other emissions that hang block only their calling operation.
+				const budgetMs = this._settleWatchdogMs;
+				const emission = runner.emit({ type: "agent_settled" });
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				let timedOut: boolean;
+				try {
+					timedOut = await Promise.race([
+						emission.then(() => false),
+						new Promise<boolean>((resolve) => {
+							timer = setTimeout(() => resolve(true), budgetMs);
+						}),
+					]);
+				} finally {
+					if (timer !== undefined) clearTimeout(timer);
+				}
+				if (timedOut) {
+					// An abandoned handler may still run to completion later; its post-settle side effects belong to the handler.
+					void emission.catch(() => undefined);
+					// Attribute only a handler of THIS emission: the shared active-emit slot may have
+					// been overwritten by a nested emit while this one was hung.
+					const active = runner.getActiveEmit();
+					const hungHandler = active && active.event === "agent_settled" ? active : undefined;
+					this._appendDiagnostic({
+						kind: "agent_settle_watchdog",
+						event: "agent_settled",
+						waitedMs: budgetMs,
+						...(hungHandler ? { hungHandler } : {}),
+					});
+				} else if (runner === this._extensionRunner) {
+					this._emit({ type: "agent_settled" });
+				}
+			} else {
+				await runner.emit({ type: "agent_settled" });
+				if (runner === this._extensionRunner) this._emit({ type: "agent_settled" });
+			}
 		} finally {
 			this._isAgentSettling = false;
 			this._agentSettlingWakeGeneration = undefined;
@@ -2526,6 +2569,7 @@ export class AgentSession {
 				});
 				return;
 			}
+			this._recordWakeDelivery("settling");
 			const queueKey =
 				options.queueKey ??
 				`agent-session-autonomous-wake-${this._queuedMessageWakeGeneration}-${this._nextAutonomousWakeQueueKey++}`;
@@ -2546,7 +2590,7 @@ export class AgentSession {
 				wakeGeneration === undefined
 					? undefined
 					: (options.queueKey ??
-					  `agent-session-autonomous-wake-${wakeGeneration}-${this._nextAutonomousWakeQueueKey++}`);
+				  `agent-session-autonomous-wake-${wakeGeneration}-${this._nextAutonomousWakeQueueKey++}`);
 			const queueKey = options.queueKey ?? autonomousQueueKey;
 			const queueAgent = getAgentQueueCompatibility(this.agent);
 			if (options.deliverAs === "followUp") {
