@@ -72,6 +72,7 @@ export interface HarnessOptions {
 	extensionFactories?: Array<InlineExtension | CreateTestExtensionsResultInput>;
 	withConfiguredAuth?: boolean;
 	modelsJson?: Record<string, unknown>;
+	settleWatchdogMs?: number;
 }
 
 export interface Harness {
@@ -179,7 +180,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	const resourceLoader =
 		options.resourceLoader ?? createTestResourceLoader(extensionsResult ? { extensionsResult } : undefined);
 
-	const session = new AgentSession({
+	const config = {
 		agent,
 		sessionManager,
 		settingsManager,
@@ -191,7 +192,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		allowedToolNames: options.allowedToolNames,
 		excludedToolNames: options.excludedToolNames,
 		extensionRunnerRef,
-	});
+		...(options.settleWatchdogMs !== undefined ? { settleWatchdogMs: options.settleWatchdogMs } : {}),
+	};
+	const session = new AgentSession(config);
 
 	const events: AgentSessionEvent[] = [];
 	session.subscribe((event) => {
