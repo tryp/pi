@@ -90,6 +90,7 @@ describe("createAgentSession stream options", () => {
 		modelHeaders?: Record<string, string>,
 		authBaseUrl?: string,
 		providerHeaders: Record<string, string> = { "x-provider": "provider" },
+		afterSessionCreated?: (session: object) => void,
 	): Promise<SimpleStreamOptions | undefined> {
 		const model = createModel(api, provider, baseUrl, modelHeaders);
 		const settingsManager = SettingsManager.inMemory(settings);
@@ -148,6 +149,7 @@ describe("createAgentSession stream options", () => {
 			settingsManager,
 			sessionManager,
 		});
+		afterSessionCreated?.(session);
 
 		try {
 			const stream = await session.agent.streamFunction(model, { messages: [] }, requestOptions);
@@ -159,6 +161,25 @@ describe("createAgentSession stream options", () => {
 			modelRegistry.unregisterProvider(model.provider);
 		}
 	}
+
+	it("forwards settleWatchdogMs from settings into AgentSession", async () => {
+		let actualTimeoutMs: number | undefined;
+		await captureStreamOptions(
+			"openai-completions",
+			{ settleWatchdogMs: 1234 },
+			{},
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{},
+			(session: object) => {
+				actualTimeoutMs = (session as { _settleWatchdogMs: number })._settleWatchdogMs;
+			},
+		);
+		expect(actualTimeoutMs).toBe(1234);
+	});
 
 	it("forwards httpIdleTimeoutMs as timeoutMs for OpenAI Codex", async () => {
 		const options = await captureStreamOptions("openai-codex-responses", { httpIdleTimeoutMs: 1234 });

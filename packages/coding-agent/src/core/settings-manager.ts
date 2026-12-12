@@ -11,6 +11,7 @@ import { stripBom } from "../utils/text.ts";
 import { DEFAULT_BRANCH_SUMMARY_RESERVE_TOKENS } from "./compaction/branch-summarization.ts";
 import { DEFAULT_COMPACTION_SETTINGS } from "./compaction/compaction.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
+import { DEFAULT_SETTLE_WATCHDOG_MS } from "./session-watchdog.ts";
 import { DEFAULT_STREAM_INACTIVITY_TIMEOUT_MS, type StreamInactivityAction } from "./stream-watchdog.ts";
 
 export interface ContextSettings {
@@ -188,6 +189,7 @@ export interface Settings {
 	httpProxy?: string; // Proxy URL applied as HTTP_PROXY and HTTPS_PROXY for Pi-managed HTTP clients
 	httpIdleTimeoutMs?: number; // HTTP header/body idle timeout in milliseconds; 0 disables it
 	streamInactivityTimeoutMs?: number; // Assistant stream event inactivity timeout in milliseconds; 0 disables it
+	settleWatchdogMs?: number; // agent_settled handler timeout in milliseconds; 0 disables it (default: 30000)
 	onStreamInactivity?: StreamInactivityAction; // default: "notify"; optionally abort stalled streams
 	websocketConnectTimeoutMs?: number; // WebSocket connect/open handshake timeout in milliseconds; 0 disables it
 	tuiMode?: TuiMode; // default: "regular"
@@ -1091,6 +1093,24 @@ export class SettingsManager {
 		}
 		this.globalSettings.streamInactivityTimeoutMs = Math.floor(timeoutMs);
 		this.markModified("streamInactivityTimeoutMs");
+		this.save();
+	}
+
+	getSettleWatchdogMs(): number {
+		const value = this.settings.settleWatchdogMs;
+		if (value === undefined) return DEFAULT_SETTLE_WATCHDOG_MS;
+		if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+			throw new Error(`Invalid settleWatchdogMs setting: ${String(value)}`);
+		}
+		return value;
+	}
+
+	setSettleWatchdogMs(timeoutMs: number): void {
+		if (!Number.isInteger(timeoutMs) || timeoutMs < 0) {
+			throw new Error(`Invalid settleWatchdogMs setting: ${String(timeoutMs)}`);
+		}
+		this.globalSettings.settleWatchdogMs = timeoutMs;
+		this.markModified("settleWatchdogMs");
 		this.save();
 	}
 

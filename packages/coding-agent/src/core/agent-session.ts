@@ -118,6 +118,7 @@ import type {
 	SessionManager,
 } from "./session-manager.ts";
 import { getLatestCompactionEntry, REASONING_REJECTED_ENTRY } from "./session-manager.ts";
+import { DEFAULT_SETTLE_WATCHDOG_MS } from "./session-watchdog.ts";
 import type { SettingsManager } from "./settings-manager.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.ts";
@@ -408,13 +409,6 @@ export class ContextGuardError extends Error {
 export function isContextGuardRefusal(message: AssistantMessage): boolean {
 	return typeof message.errorMessage === "string" && message.errorMessage.startsWith(CONTEXT_GUARD_ERROR_MESSAGE);
 }
-
-// ============================================================================
-// Constants
-// ============================================================================
-
-// Safety ceiling; heaviest observed settle (pi-subagents pending-results sweep over a 24k-entry session, 2026-12-11) completed in under 0.1s; the trip diagnostic allows re-tuning.
-const DEFAULT_SETTLE_WATCHDOG_MS = 30_000;
 
 // ============================================================================
 // AgentSession Class

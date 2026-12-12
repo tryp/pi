@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_BRANCH_SUMMARY_RESERVE_TOKENS } from "../src/core/compaction/branch-summarization.ts";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/core/compaction/compaction.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/core/http-dispatcher.ts";
+import { DEFAULT_SETTLE_WATCHDOG_MS } from "../src/core/session-watchdog.ts";
 import { type Settings, SettingsManager } from "../src/core/settings-manager.ts";
 import { DEFAULT_STREAM_INACTIVITY_TIMEOUT_MS } from "../src/core/stream-watchdog.ts";
 
@@ -428,6 +429,37 @@ describe("SettingsManager", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ onStreamInactivity: "ignore" }));
 			const invalidAction = SettingsManager.create(projectDir, agentDir);
 			expect(() => invalidAction.getOnStreamInactivity()).toThrow("Invalid onStreamInactivity setting");
+		});
+	});
+
+	describe("settle watchdog settings", () => {
+		it("defaults to 30 seconds and accepts zero to disable the watchdog", () => {
+			const defaults = SettingsManager.create(projectDir, agentDir);
+			expect(defaults.getSettleWatchdogMs()).toBe(DEFAULT_SETTLE_WATCHDOG_MS);
+
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ settleWatchdogMs: 0 }));
+			const disabled = SettingsManager.create(projectDir, agentDir);
+			expect(disabled.getSettleWatchdogMs()).toBe(0);
+		});
+
+		it("sets, marks modified, and persists the timeout", async () => {
+			const manager = SettingsManager.create(projectDir, agentDir);
+			manager.setSettleWatchdogMs(1234);
+			expect(manager.getSettleWatchdogMs()).toBe(1234);
+			await manager.flush();
+
+			const reloaded = SettingsManager.create(projectDir, agentDir);
+			expect(reloaded.getSettleWatchdogMs()).toBe(1234);
+			expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8")).settleWatchdogMs).toBe(1234);
+		});
+
+		it("rejects negative and non-integer timeout values", () => {
+			for (const settleWatchdogMs of [-1, 1.5, Number.POSITIVE_INFINITY]) {
+				writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ settleWatchdogMs }));
+				const manager = SettingsManager.create(projectDir, agentDir);
+				expect(() => manager.getSettleWatchdogMs()).toThrow("Invalid settleWatchdogMs setting");
+				expect(() => manager.setSettleWatchdogMs(settleWatchdogMs)).toThrow("Invalid settleWatchdogMs setting");
+			}
 		});
 	});
 

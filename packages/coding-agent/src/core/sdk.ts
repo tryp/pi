@@ -721,6 +721,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		cacheTelemetry,
 		getCacheMissAttribution: () => cacheMissAttributionTracker?.getLatest(),
 		disposeCacheTelemetry,
+		settleWatchdogMs: settingsManager.getSettleWatchdogMs(),
 		onCacheOperationAnnotation: cacheOperationInstrumentation
 			? (annotation, handlerIndex, durationMs) =>
 					cacheOperationInstrumentation?.observeAnnotation("tool_result", annotation, handlerIndex, durationMs)
