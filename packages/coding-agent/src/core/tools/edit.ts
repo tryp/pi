@@ -444,7 +444,7 @@ export function createEditToolDefinition(
 								type: "text" as const,
 								text: [
 									`Applied ${appliedIndices.length} of ${edits.length} edits.`,
-									...failures.map((failure) => `edits[${failure.index}] failed: ${failure.anchor ?? failure.reason}`),
+									...failures.map((failure) => `edits[${failure.index}] failed: ${failure.anchor}`),
 									"The file now contains the applied hunks only; re-read it before retrying.",
 								].join("\n"),
 							},

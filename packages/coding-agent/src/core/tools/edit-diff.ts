@@ -220,7 +220,7 @@ export interface Edit {
 export interface EditFailure {
 	index: number;
 	reason: string;
-	anchor?: string;
+	anchor: string;
 }
 
 export interface AppliedEditsResult {
@@ -408,9 +408,14 @@ function findClosestLineHint(content: string, oldText: string): string | undefin
 	return `Closest matching file line (line ${best.line}): ${JSON.stringify(preview)} — the file content may differ from oldText; re-read the file if unsure.`;
 }
 
-function findRecoveryAnchor(content: string, oldText: string): string | undefined {
+function findRecoveryAnchor(content: string, oldText: string): string {
 	const closest = findClosestLineHint(content, oldText);
 	if (closest) return closest;
+	if (content.trim().length === 0) {
+		return content.length === 0
+			? "Recovery anchor: file is empty — oldText must match from byte 0."
+			: "Recovery anchor: file contains only whitespace — oldText must match from byte 0.";
+	}
 	const lines = content.split("\n");
 	const firstLine = oldText.split("\n").map((line) => line.trim()).find(Boolean);
 	const firstToken = firstLine?.match(/[A-Za-z_][A-Za-z0-9_]*|\d+/)?.[0];
@@ -418,8 +423,7 @@ function findRecoveryAnchor(content: string, oldText: string): string | undefine
 		? lines.flatMap((line, index) => (line.includes(firstToken) ? [index + 1] : [])).slice(0, 3)
 		: [];
 	const anchors = matchingLines.length > 0 ? matchingLines : lines.length > 0 && content.length > 0 ? [1] : [];
-	if (anchors.length === 0) return undefined;
-	return `Recovery anchor: file line${anchors.length === 1 ? "" : "s"} ${anchors.join(", ")} (based on the file's current content); re-read before retrying.`;
+	return `Recovery anchor: file line${anchors.length === 1 ? " " : "s "}${anchors.join(", ")} (based on the file's current content); re-read before retrying.`;
 }
 
 /**
@@ -526,12 +530,11 @@ export function applyEditsToNormalizedContent(
 		const edit = normalizedEdits[i];
 		const resolution = resolveFuzzyMatch(replacementBaseContent, edit.oldText);
 		if (resolution.matches.length === 0) {
-			const anchor =
-				normalizedEdits.length === 1
-					? findClosestLineHint(normalizedContent, edit.oldText)
-					: findRecoveryAnchor(normalizedContent, edit.oldText);
+			if (normalizedEdits.length === 1) {
+				throw getNotFoundError(path, i, normalizedEdits.length, findClosestLineHint(normalizedContent, edit.oldText));
+			}
+			const anchor = findRecoveryAnchor(normalizedContent, edit.oldText);
 			const error = getNotFoundError(path, i, normalizedEdits.length, anchor);
-			if (normalizedEdits.length === 1) throw error;
 			failures.push({ index: i, reason: error.message, anchor });
 			continue;
 		}

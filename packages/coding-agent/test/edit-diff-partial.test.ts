@@ -80,6 +80,43 @@ describe("partial edit application", () => {
 		expect(text).not.toContain("@@");
 	});
 
+	it("empty-file no-match reports a degenerate anchor and does not write", async () => {
+		const memory = createMemoryOperations("");
+		const tool = createEditToolDefinition("/virtual", { operations: memory.operations });
+
+		await expect(
+			tool.execute(
+				"call-empty",
+				{ path: "test.txt", edits: [{ oldText: "missing", newText: "new" }, { oldText: "also missing", newText: "newer" }] },
+				undefined,
+				undefined,
+				{} as ExtensionContext,
+			),
+		).rejects.toThrow("Recovery anchor: file is empty — oldText must match from byte 0.");
+		expect(memory.getContent()).toBe("");
+		expect(memory.getWrites()).toBe(0);
+	});
+
+	it("partially applies against all-whitespace content and anchors the failed hunk", async () => {
+		const memory = createMemoryOperations("\n \n");
+		const tool = createEditToolDefinition("/virtual", { operations: memory.operations });
+		const result = await tool.execute(
+			"call-whitespace",
+			{ path: "test.txt", edits: [{ oldText: "\n ", newText: "END" }, { oldText: "missing", newText: "new" }] },
+			undefined,
+			undefined,
+			{} as ExtensionContext,
+		);
+		const text = result.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
+
+		expect(memory.getContent()).toBe("END\n");
+		expect(memory.getWrites()).toBe(1);
+		expect((result as typeof result & { isError?: boolean }).isError).toBe(true);
+		expect(text).toContain("Applied 1 of 2 edits.");
+		expect(text).toContain("edits[1]");
+		expect(text).toContain("file contains only whitespace");
+	});
+
 	it("does not write when no hunk matches", async () => {
 		const memory = createMemoryOperations("first\nsecond\n");
 		const tool = createEditToolDefinition("/virtual", { operations: memory.operations });
