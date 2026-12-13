@@ -107,9 +107,13 @@ describe("AgentSession wake/prompt preflight race", () => {
 		if (tempDir && existsSync(tempDir)) rmSync(tempDir, { recursive: true });
 	});
 
-	async function createSession(preflightCount: number, cacheMissTokens = 0) {
+	async function createSession(
+		preflightCount: number,
+		cacheMissTokens = 0,
+		onPromptContext?: (isIdle: () => boolean) => void,
+	) {
 		preflightGates = Array.from({ length: preflightCount }, () => deferred());
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-fable-5")!;
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: { model, systemPrompt: "Test", tools: [] },
@@ -147,11 +151,14 @@ describe("AgentSession wake/prompt preflight race", () => {
 		const sessionManager = SessionManager.inMemory();
 		const settingsManager = SettingsManager.create(tempDir, tempDir);
 		const authStorage = AuthStorage.create(join(tempDir, "auth.json"));
-		const modelRegistry = await createModelRegistry(authStorage, tempDir);
 		await authStorage.modify("anthropic", async () => ({ type: "api_key", key: "test-key" }));
+		const modelRegistry = await createModelRegistry(authStorage, tempDir);
+		const modelRuntime = getModelRuntime(modelRegistry);
+		Object.assign(modelRuntime, { hasConfiguredAuth: () => true, checkAuth: async () => true });
 		const extensionsResult = await createTestExtensionsResult([
 			(pi) => {
-				pi.on("before_agent_start", async () => {
+				pi.on("before_agent_start", async (_event, ctx) => {
+					onPromptContext?.(ctx.isIdle);
 					const gate = preflightGates[enteredPreflights++];
 					if (gate) await gate.promise;
 				});
@@ -162,11 +169,23 @@ describe("AgentSession wake/prompt preflight race", () => {
 			sessionManager,
 			settingsManager,
 			cwd: tempDir,
-			modelRuntime: getModelRuntime(modelRegistry),
+			modelRuntime,
 			resourceLoader: createTestResourceLoader({ extensionsResult }),
 		});
 		return session;
 	}
+
+	it("extension isIdle excludes prompt preflight and returns true after prompt settles", async () => {
+		let isIdle: (() => boolean) | undefined;
+		const currentSession = await createSession(1, 0, (getIsIdle) => { isIdle = getIsIdle; });
+		const prompt = currentSession.prompt("pending prompt");
+		await waitFor(() => enteredPreflights === 1, "the prompt's before_agent_start hook");
+		expect(isIdle?.()).toBe(false);
+		preflightGates[0]!.resolve();
+		firstProviderResponse.resolve();
+		await prompt;
+		expect(isIdle?.()).toBe(true);
+	});
 
 	it("triggerTurn wake landing in a pending prompt preflight does not throw and is delivered", async () => {
 		const currentSession = await createSession(1);
@@ -211,6 +230,34 @@ describe("AgentSession wake/prompt preflight race", () => {
 		expect(wakeDiagnostics[0]?.counts?.preflight_gap).toBe(2);
 	});
 
+	it("follow-up prompt settling clears pending state so later autonomous wakes run", async () => {
+		const currentSession = await createSession(0);
+		const firstPrompt = currentSession.prompt("first user message");
+		await waitFor(() => providerCalls.length === 1, "the first prompt's provider request");
+		const queuedPrompt = currentSession.prompt("queued user message", { streamingBehavior: "followUp" });
+		await queuedPrompt;
+		expect((currentSession as unknown as { _userPromptPending: boolean })._userPromptPending).toBe(false);
+		let wake: Promise<void> | undefined;
+		const unsubscribe = currentSession.subscribe((event) => {
+			if (event.type === "agent_settled" && !wake) {
+				queueMicrotask(() => {
+					wake = currentSession.sendCustomMessage(
+						{ customType: "tau-autonomous-wake", content: "autonomous wake", display: false },
+						{ triggerTurn: true, deliverAs: "followUp" },
+					);
+				});
+			}
+		});
+		firstProviderResponse.resolve();
+		await firstPrompt;
+		unsubscribe();
+		await wake;
+		await waitFor(
+			() => providerCalls.some((texts) => texts.some((text) => text.includes("autonomous wake"))),
+			"the post-settle autonomous wake's provider request",
+		);
+	});
+
 	it("a second user prompt that loses the preflight race queues instead of throwing", async () => {
 		const currentSession = await createSession(2);
 		const firstPrompt = currentSession.prompt("first user message");
@@ -233,6 +280,65 @@ describe("AgentSession wake/prompt preflight race", () => {
 		const delivered = [...providerCalls.flat(), ...messageTexts(currentSession.messages)];
 		expect(delivered).toContain("first user message");
 		expect(delivered).toContain("second user message");
+	});
+
+	it("records one leaked pending-prompt diagnostic when settlement completes", async () => {
+		const currentSession = await createSession(0);
+		Object.assign(currentSession, {
+			_userPromptPending: true,
+			_userPromptPendingSince: Date.now() - 25,
+		});
+		const emitSettled = (currentSession as unknown as { _emitAgentSettled: () => Promise<void> })._emitAgentSettled.bind(currentSession);
+		await emitSettled();
+		await emitSettled();
+		const diagnostics = currentSession.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+			.map((entry) => entry.type === "custom" ? entry.data : undefined)
+			.filter((data): data is { kind: string; site?: string; pendingMs?: number } =>
+				typeof data === "object" && data !== null && "kind" in data && data.kind === "pending_prompt_leak",
+			);
+		expect(diagnostics).toEqual([
+			{ timestamp: expect.any(Number), kind: "pending_prompt_leak", site: "agent_settled", pendingMs: expect.any(Number) },
+		]);
+		Object.assign(currentSession, { _userPromptPending: false, _userPromptPendingSince: undefined });
+		await emitSettled();
+		const afterHealthySettle = currentSession.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+			.map((entry) => entry.type === "custom" ? entry.data : undefined)
+			.filter((data): data is { kind: string } =>
+				typeof data === "object" && data !== null && "kind" in data && data.kind === "pending_prompt_leak",
+			);
+		expect(afterHealthySettle).toHaveLength(1);
+	});
+
+	it("records one preflight park diagnostic per pending prompt episode", async () => {
+		const currentSession = await createSession(0);
+		Object.assign(currentSession, {
+			_userPromptPending: true,
+			_userPromptPendingSince: Date.now() - 300_001,
+		});
+		const wake = () => currentSession.sendCustomMessage(
+			{ customType: "tau-autonomous-wake", content: "parked wake", display: false },
+			{ triggerTurn: true, deliverAs: "followUp" },
+		);
+		await wake();
+		await wake();
+		const getParked = () => currentSession.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+			.map((entry) => entry.type === "custom" ? entry.data : undefined)
+			.filter((data): data is { kind: string; site?: string; parked?: boolean; pendingPromptMs?: number } =>
+				typeof data === "object" && data !== null && "kind" in data && data.kind === "wake_delivery" && "site" in data && data.site === "preflight_gap",
+			);
+		expect(getParked()).toEqual([
+			{ timestamp: expect.any(Number), kind: "wake_delivery", site: "preflight_gap", parked: true, pendingPromptMs: expect.any(Number) },
+		]);
+		(currentSession as unknown as { _clearUserPromptPending: () => void })._clearUserPromptPending();
+		Object.assign(currentSession, { _userPromptPending: true, _userPromptPendingSince: Date.now() - 300_001 });
+		await wake();
+		expect(getParked()).toHaveLength(2);
 	});
 
 	it("records one dropped settling wake when its generation is stale", async () => {

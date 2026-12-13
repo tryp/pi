@@ -129,6 +129,7 @@ import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapp
 import { addUsageToTotals, createUsageTotals } from "./usage-totals.ts";
 
 const DEFAULT_COMPACTION_EXIT_WAIT_MS = 120_000;
+const PREFLIGHT_PARK_THRESHOLD_MS = 300_000;
 
 /**
  * Tokens that must have been added since the last pre-send compaction before the
@@ -449,6 +450,9 @@ export class AgentSession {
 	private _autonomousWakeQueueMessages = new Map<AgentMessage, string>();
 	private _nextAutonomousWakeQueueKey = 0;
 	private _userPromptPending = false;
+	private _userPromptPendingSince: number | undefined;
+	private _pendingPromptLeakRecorded = false;
+	private _preflightParkDiagnosticRecorded = false;
 	private _wakeDeliveryCounts: Partial<Record<"nextTurn" | "streaming" | "settling" | "preflight_gap" | "idle", number>> = {};
 	private _recordedCacheMissMessages = new WeakSet<AssistantMessage>();
 	private _disposed = false;
@@ -772,6 +776,13 @@ export class AgentSession {
 		this._wakeDeliveryCounts[site] = (this._wakeDeliveryCounts[site] ?? 0) + 1;
 	}
 
+	private _clearUserPromptPending(): void {
+		this._userPromptPending = false;
+		this._userPromptPendingSince = undefined;
+		this._pendingPromptLeakRecorded = false;
+		this._preflightParkDiagnosticRecorded = false;
+	}
+
 	private _appendDiagnostic(data: Record<string, unknown>): void {
 		try {
 			this.sessionManager.appendCustomEntry("pi.session_diagnostic", { timestamp: Date.now(), ...data });
@@ -1000,6 +1011,14 @@ export class AgentSession {
 				if (runner === this._extensionRunner) this._emit({ type: "agent_settled" });
 			}
 		} finally {
+			if (this._userPromptPending && !this._pendingPromptLeakRecorded) {
+				this._pendingPromptLeakRecorded = true;
+				this._appendDiagnostic({
+					kind: "pending_prompt_leak",
+					site: "agent_settled",
+					pendingMs: Math.max(0, Date.now() - (this._userPromptPendingSince ?? Date.now())),
+				});
+			}
 			this._isAgentSettling = false;
 			this._agentSettlingWakeGeneration = undefined;
 			this._resolveIdleWaitIfIdle();
@@ -2178,6 +2197,9 @@ export class AgentSession {
 			// A user prompt takes precedence over an autonomous completion wake. Mark it
 			// before any asynchronous input processing can let the wake run.
 			this._userPromptPending = true;
+			this._userPromptPendingSince = Date.now();
+			this._pendingPromptLeakRecorded = false;
+			this._preflightParkDiagnosticRecorded = false;
 			// Keep an active wake continuation valid so it can deliver this prompt if it
 			// gets queued while the current continuation is still running.
 			this._cancelQueuedMessageWake({ preserveActiveWake: true });
@@ -2193,7 +2215,7 @@ export class AgentSession {
 					this.isStreaming ? options?.streamingBehavior : undefined,
 				);
 				if (inputResult.action === "handled") {
-					this._userPromptPending = false;
+					this._clearUserPromptPending();
 					this._scheduleQueuedMessageWake();
 					preflightResult?.(true);
 					return;
@@ -2310,17 +2332,14 @@ export class AgentSession {
 				this.agent.state.systemPrompt = this._baseSystemPrompt;
 			}
 		} catch (error) {
-			this._userPromptPending = false;
-			this._scheduleQueuedMessageWake();
 			preflightResult?.(false);
 			throw error;
+		} finally {
+			this._clearUserPromptPending();
+			this._scheduleQueuedMessageWake();
 		}
 
-		if (!messages) {
-			this._userPromptPending = false;
-			this._scheduleQueuedMessageWake();
-			return;
-		}
+		if (!messages) return;
 
 		preflightResult?.(true);
 		try {
@@ -2340,7 +2359,7 @@ export class AgentSession {
 			}
 			await this._runAgentPrompt(messages);
 		} finally {
-			this._userPromptPending = false;
+			this._clearUserPromptPending();
 			this._scheduleQueuedMessageWake();
 		}
 	}
@@ -2577,6 +2596,16 @@ export class AgentSession {
 			this._autonomousWakeQueueMessages.set(appMessage, queueKey);
 			this._queuedMessageWakePending = true;
 		} else if (options?.triggerTurn && this._userPromptPending) {
+			const pendingPromptMs = Math.max(0, Date.now() - (this._userPromptPendingSince ?? Date.now()));
+			if (pendingPromptMs >= PREFLIGHT_PARK_THRESHOLD_MS && !this._preflightParkDiagnosticRecorded) {
+				this._preflightParkDiagnosticRecorded = true;
+				this._appendDiagnostic({
+					kind: "wake_delivery",
+					site: "preflight_gap",
+					parked: true,
+					pendingPromptMs,
+				});
+			}
 			this._recordWakeDelivery("preflight_gap");
 			// A second wake in the prompt preflight gap used to throw "Agent is already processing a prompt".
 			const wakeGeneration = this._queuedMessageWakeGeneration;
@@ -4084,7 +4113,8 @@ export class AgentSession {
 			{
 				getModel: () => this.model,
 				getScopedModels: () => this._scopedModels,
-				isIdle: () => this.isIdle,
+				// These are exactly the states where a triggerTurn send queues instead of running.
+				isIdle: () => this.isIdle && !this._isAgentSettling && !this._userPromptPending,
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 				getSignal: () => this.agent.signal,
 				abort: () => {
