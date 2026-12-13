@@ -47,15 +47,27 @@ describe("grep path lists", () => {
 });
 
 describe("find path lists", () => {
-  it("searches paths, repairs lists and glob paths", async () => {
-    const root = await fixture();
-    const calls: string[] = [];
-    const tool = createFindToolDefinition(root, { operations: {
-      exists: async (target) => { try { await stat(target); return true; } catch { return false; } },
-      glob: (pattern, cwd) => { calls.push(`${cwd}:${pattern}`); return [path.join(cwd, "one.txt")]; },
-    } });
-    const result = await tool.execute("test", { pattern: "*.txt", paths: ["one.txt", "src"] }, undefined, undefined, ctx);
+  const createTool = (root: string, calls: string[]) => createFindToolDefinition(root, { operations: {
+    exists: async (target) => { try { await stat(target); return true; } catch { return false; } },
+    glob: (pattern, cwd) => { calls.push(`${cwd}:${pattern}`); return [path.join(cwd, "one.txt")]; },
+  } });
+  it("searches two paths", async () => {
+    const root = await fixture(); const calls: string[] = [];
+    const result = await createTool(root, calls).execute("test", { pattern: "*.txt", paths: ["one.txt", "src"] }, undefined, undefined, ctx);
     expect(text(result)).toContain("one.txt");
-    expect(calls.length).toBeGreaterThan(0);
+    expect(calls).toHaveLength(2);
+  });
+  it("splits whitespace path lists", async () => {
+    const root = await fixture(); const calls: string[] = [];
+    const result = await createTool(root, calls).execute("test", { pattern: "*.txt", path: "one.txt src" }, undefined, undefined, ctx);
+    expect(text(result)).toContain("one.txt");
+    expect(calls).toHaveLength(2);
+  });
+  it("expands glob paths", async () => {
+    const root = await fixture(); const calls: string[] = [];
+    const result = await createTool(root, calls).execute("test", { pattern: "*.txt", path: "src/*.txt" }, undefined, undefined, ctx);
+    expect(text(result)).toContain("one.txt");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("two.txt");
   });
 });
