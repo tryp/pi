@@ -4134,7 +4134,8 @@ export class AgentSession {
 			{
 				getModel: () => this.model,
 				getScopedModels: () => this._scopedModels,
-				// These are exactly the states where a triggerTurn send queues instead of running.
+				// A pending user prompt is exactly the state where a triggerTurn send queues
+				// instead of running, which is what makes an idle report here a silent park.
 				isIdle: () => this.isIdle && !this._userPromptPending,
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 				getSignal: () => this.agent.signal,
