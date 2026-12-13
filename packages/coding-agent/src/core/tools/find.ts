@@ -1,4 +1,6 @@
 import { createInterface } from "node:readline";
+import { readdir, stat } from "node:fs/promises";
+import { minimatch } from "minimatch";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Text } from "@earendil-works/pi-tui";
 import { spawn } from "child_process";
@@ -31,6 +33,7 @@ const findSchema = Type.Object({
 		description: "Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'",
 	}),
 	path: Type.Optional(Type.String({ description: "Directory to search in (default: current directory)" })),
+	paths: Type.Optional(Type.Array(Type.String(), { description: "Directories, files, or glob patterns to search" })),
 	limit: Type.Optional(Type.Number({ description: "Maximum number of results (default: 1000)" })),
 	cwd: Type.Optional(
 		Type.String({
@@ -142,9 +145,10 @@ export function createFindToolDefinition(
 			{
 				pattern,
 				path: searchDir,
+				paths,
 				limit,
 				cwd: perCallCwd,
-			}: { pattern: string; path?: string; limit?: number; cwd?: string },
+			}: { pattern: string; path?: string; paths?: string[]; limit?: number; cwd?: string },
 			signal?: AbortSignal,
 			_onUpdate?,
 			_ctx?,
@@ -172,7 +176,33 @@ export function createFindToolDefinition(
 
 				(async () => {
 					try {
-						const searchPath = resolveToCwd(searchDir || ".", resolvePerCallCwd(perCallCwd, cwd));
+						const baseDir = resolvePerCallCwd(perCallCwd, cwd);
+						const requested = [...(paths ?? []), ...(searchDir ? [searchDir] : [])];
+						const inputs = requested.length ? requested : ["."];
+						const searchPaths: string[] = [];
+						const tried: string[] = [];
+						for (const input of inputs) {
+							let tokens = input.trim().split(/\s+/).filter(Boolean);
+							try { await stat(resolveToCwd(input, baseDir)); tokens = [input]; } catch {}
+							for (const token of tokens) {
+							const absolute = resolveToCwd(token, baseDir);
+							tried.push(absolute);
+							try { await stat(absolute); searchPaths.push(absolute); continue; } catch {}
+							if (!/[*?[]/.test(token)) continue;
+							const entries = await readdir(baseDir, { recursive: true, withFileTypes: true }).catch(() => []);
+							for (const entry of entries) {
+								const full = path.join(entry.parentPath, entry.name);
+								const relative = path.relative(baseDir, full).replace(/\\/g, "/");
+								if (minimatch(relative, token) || minimatch(full, absolute)) searchPaths.push(full);
+							}
+						}
+						}
+						const uniqueSearchPaths = [...new Set(searchPaths)];
+						if (!uniqueSearchPaths.length) {
+							settle(() => reject(new Error(`Path not found: ${tried.at(-1)}; tried: ${tried.slice(0, 10).join(", ")}`)));
+							return;
+						}
+						const searchPath = uniqueSearchPaths[0]!;
 						const effectiveLimit = limit ?? DEFAULT_LIMIT;
 						const ops = customOps ?? defaultFindOperations;
 
@@ -186,10 +216,10 @@ export function createFindToolDefinition(
 								settle(() => reject(new Error("Operation aborted")));
 								return;
 							}
-							const results = await ops.glob(pattern, searchPath, {
+							const results = (await Promise.all(uniqueSearchPaths.map((root) => ops.glob(pattern, root, {
 								ignore: ["**/node_modules/**", "**/.git/**"],
 								limit: effectiveLimit,
-							});
+							})))).flat();
 							if (signal?.aborted) {
 								settle(() => reject(new Error("Operation aborted")));
 								return;
@@ -275,7 +305,7 @@ export function createFindToolDefinition(
 							if (process.platform === "win32")
 								effectivePattern = effectivePattern.replaceAll("/", String.raw`[/\\]`);
 						}
-						args.push("--", effectivePattern, searchPath);
+						args.push("--", effectivePattern, ...uniqueSearchPaths);
 
 						const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"] });
 						const rl = createInterface({ input: child.stdout });

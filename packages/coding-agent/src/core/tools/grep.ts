@@ -1,9 +1,10 @@
-import { readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
+import { readFile as fsReadFile, readdir, stat as fsStat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Text } from "@earendil-works/pi-tui";
 import { spawn } from "child_process";
 import path from "path";
+import { minimatch } from "minimatch";
 import { type Static, Type } from "typebox";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
@@ -24,6 +25,7 @@ import {
 const grepSchema = Type.Object({
 	pattern: Type.String({ description: "Search pattern (regex or literal string)" }),
 	path: Type.Optional(Type.String({ description: "Directory or file to search (default: current directory)" })),
+	paths: Type.Optional(Type.Array(Type.String(), { description: "Files, directories, or glob patterns to search" })),
 	glob: Type.Optional(Type.String({ description: "Filter files by glob pattern, e.g. '*.ts' or '**/*.spec.ts'" })),
 	ignoreCase: Type.Optional(Type.Boolean({ description: "Case-insensitive search (default: false)" })),
 	literal: Type.Optional(
@@ -147,6 +149,7 @@ export function createGrepToolDefinition(
 			{
 				pattern,
 				path: searchDir,
+				paths,
 				glob,
 				ignoreCase,
 				literal,
@@ -156,6 +159,7 @@ export function createGrepToolDefinition(
 			}: {
 				pattern: string;
 				path?: string;
+				paths?: string[];
 				glob?: string;
 				ignoreCase?: boolean;
 				literal?: boolean;
@@ -188,15 +192,35 @@ export function createGrepToolDefinition(
 							return;
 						}
 
-						const searchPath = resolveToCwd(searchDir || ".", resolvePerCallCwd(perCallCwd, cwd));
-						const ops = customOps ?? defaultGrepOperations;
-						let isDirectory: boolean;
-						try {
-							isDirectory = await ops.isDirectory(searchPath);
-						} catch {
-							settle(() => reject(new Error(`Path not found: ${searchPath}`)));
+						const baseDir = resolvePerCallCwd(perCallCwd, cwd);
+						const requested = [...(paths ?? []), ...(searchDir ? [searchDir] : [])];
+						const inputs = requested.length ? requested : ["."];
+						const targetPaths: string[] = [];
+						const tried: string[] = [];
+						for (const input of inputs) {
+							let tokens = input.trim().split(/\s+/).filter(Boolean);
+							try { await fsStat(resolveToCwd(input, baseDir)); tokens = [input]; } catch {}
+							for (const token of tokens) {
+								const absolute = resolveToCwd(token, baseDir);
+								tried.push(absolute);
+								try { await fsStat(absolute); targetPaths.push(absolute); continue; } catch {}
+								if (!/[*?[]/.test(token)) continue;
+								const entries = await readdir(baseDir, { recursive: true, withFileTypes: true }).catch(() => []);
+								for (const entry of entries) {
+									const full = path.join(entry.parentPath, entry.name);
+									const relative = path.relative(baseDir, full).replace(/\\/g, "/");
+									if (minimatch(relative, token) || minimatch(full, absolute)) targetPaths.push(full);
+								}
+							}
+						}
+						const uniqueTargets = [...new Set(targetPaths)];
+						if (!uniqueTargets.length) {
+							settle(() => reject(new Error(`Path not found: ${tried[tried.length - 1]}; tried: ${tried.slice(0, 10).join(", ")}`)));
 							return;
 						}
+						const searchPath = uniqueTargets[0]!;
+						const ops = customOps ?? defaultGrepOperations;
+						const isDirectory = await Promise.resolve(ops.isDirectory(searchPath)).catch(() => false);
 
 						const contextValue = context && context > 0 ? context : 0;
 						const effectiveLimit = Math.max(1, limit ?? DEFAULT_LIMIT);
@@ -229,7 +253,7 @@ export function createGrepToolDefinition(
 						if (ignoreCase) args.push("--ignore-case");
 						if (literal) args.push("--fixed-strings");
 						if (glob) args.push("--glob", glob);
-						args.push("--", pattern, searchPath);
+						args.push("--", pattern, ...uniqueTargets);
 
 						const child = spawn(rgPath, args, { stdio: ["ignore", "pipe", "pipe"] });
 						const rl = createInterface({ input: child.stdout });
@@ -350,6 +374,7 @@ export function createGrepToolDefinition(
 							const details: GrepToolDetails = {};
 							// Build actionable notices for truncation and match limits.
 							const notices: string[] = [];
+							if (requested.length > 1 || inputs.some((input) => /[*?[]/.test(input) || input.trim().split(/\s+/).length > 1)) notices.push(`Resolved targets: ${uniqueTargets.slice(0, 10).map((target) => path.relative(baseDir, target) || ".").join(", ")}`);
 							if (matchLimitReached) {
 								notices.push(
 									`${effectiveLimit} matches limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`,
