@@ -607,7 +607,7 @@ export function createShellToolDefinition(
 					if (missing) {
 						const name = missing[1]!;
 						const alternative = ({ python: "python3", pip: "pip3" } as Record<string, string>)[name];
-						const candidates = [`${spawnContext.cwd}/venv/bin/${alternative ?? name}`, alternative, `${spawnContext.cwd}/venv/bin/${name}`, `${spawnContext.cwd}/.venv/bin/${name}`].filter((value): value is string => Boolean(value));
+						const candidates = [`${spawnContext.cwd}/venv/bin/${alternative ?? name}`, alternative, `${spawnContext.cwd}/.venv/bin/${alternative ?? name}`].filter((value): value is string => Boolean(value));
 						for (const candidate of candidates.slice(0, 3)) {
 							let resolved: string | undefined;
 							if (candidate.includes("/")) {
