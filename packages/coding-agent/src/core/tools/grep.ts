@@ -197,23 +197,30 @@ export function createGrepToolDefinition(
 						const inputs = requested.length ? requested : ["."];
 						const targetPaths: string[] = [];
 						const tried: string[] = [];
+						const unresolved: string[] = [];
+						const resolvedRequests: string[] = [];
 						for (const input of inputs) {
 							let tokens = input.trim().split(/\s+/).filter(Boolean);
 							try { await fsStat(resolveToCwd(input, baseDir)); tokens = [input]; } catch {}
 							for (const token of tokens) {
 								const absolute = resolveToCwd(token, baseDir);
 								tried.push(absolute);
-								try { await fsStat(absolute); targetPaths.push(absolute); continue; } catch {}
-								if (!/[*?[]/.test(token)) continue;
+								try { await fsStat(absolute); targetPaths.push(absolute); resolvedRequests.push(token); continue; } catch {}
+								if (!/[*?[]/.test(token)) { unresolved.push(token); continue; }
 								const entries = await readdir(baseDir, { recursive: true, withFileTypes: true }).catch(() => []);
+								let matches = 0;
 								for (const entry of entries) {
 									const full = path.join(entry.parentPath, entry.name);
 									const relative = path.relative(baseDir, full).replace(/\\/g, "/");
-									if (minimatch(relative, token) || minimatch(full, absolute)) targetPaths.push(full);
+									if (minimatch(relative, token) || minimatch(full, absolute)) { targetPaths.push(full); matches++; }
 								}
+								if (matches) resolvedRequests.push(token);
+								else unresolved.push(token);
 							}
 						}
 						const uniqueTargets = [...new Set(targetPaths)];
+						const shouldDiscloseResolution = requested.length > 1 || inputs.some((input) => /[*?[]/.test(input) || input.trim().split(/\s+/).length > 1);
+						const resolutionNotice = `Resolved targets: ${uniqueTargets.slice(0, 10).map((target) => path.relative(baseDir, target) || ".").join(", ")} (${resolvedRequests.length} of ${resolvedRequests.length + unresolved.length} requested${unresolved.length ? `; not found: ${unresolved.slice(0, 10).join(", ")}` : ""})`;
 						if (!uniqueTargets.length) {
 							settle(() => reject(new Error(`Path not found: ${tried[tried.length - 1]}; tried: ${tried.slice(0, 10).join(", ")}`)));
 							return;
@@ -345,7 +352,7 @@ export function createGrepToolDefinition(
 							}
 							if (matchCount === 0) {
 								settle(() =>
-									resolve({ content: [{ type: "text", text: "No matches found" }], details: undefined }),
+									resolve({ content: [{ type: "text", text: `No matches found${shouldDiscloseResolution ? `\n\n[${resolutionNotice}]` : ""}` }], details: undefined }),
 								);
 								return;
 							}
@@ -374,7 +381,7 @@ export function createGrepToolDefinition(
 							const details: GrepToolDetails = {};
 							// Build actionable notices for truncation and match limits.
 							const notices: string[] = [];
-							if (requested.length > 1 || inputs.some((input) => /[*?[]/.test(input) || input.trim().split(/\s+/).length > 1)) notices.push(`Resolved targets: ${uniqueTargets.slice(0, 10).map((target) => path.relative(baseDir, target) || ".").join(", ")}`);
+							if (shouldDiscloseResolution) notices.push(resolutionNotice);
 							if (matchLimitReached) {
 								notices.push(
 									`${effectiveLimit} matches limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`,

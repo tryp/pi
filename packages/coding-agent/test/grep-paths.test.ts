@@ -39,6 +39,19 @@ describe("grep path lists", () => {
     const tool = createGrepToolDefinition(root);
     expect(text(await tool.execute("test", { pattern: "needle", path: "src/*.txt" }, undefined, undefined, ctx))).toContain("two.txt:1");
   });
+  it("reports unresolved paths when a sibling resolves", async () => {
+    const root = await fixture();
+    const tool = createGrepToolDefinition(root);
+    const result = await tool.execute("test", { pattern: "needle", paths: ["one.txt", "srcc"] }, undefined, undefined, ctx);
+    expect(text(result)).toContain("not found: srcc");
+    expect(text(result)).toContain("1 of 2 requested");
+  });
+  it("reports a glob with no matches when a sibling resolves", async () => {
+    const root = await fixture();
+    const tool = createGrepToolDefinition(root);
+    const result = await tool.execute("test", { pattern: "needle", paths: ["one.txt", "build/**"] }, undefined, undefined, ctx);
+    expect(text(result)).toContain("not found: build/**");
+  });
   it("errors with attempted paths when none resolve", async () => {
     const root = await fixture();
     const tool = createGrepToolDefinition(root);
@@ -69,5 +82,16 @@ describe("find path lists", () => {
     expect(text(result)).toContain("one.txt");
     expect(calls).toHaveLength(1);
     expect(calls[0]).toContain("two.txt");
+  });
+  it("reports unresolved paths when a sibling resolves", async () => {
+    const root = await fixture(); const calls: string[] = [];
+    const result = await createTool(root, calls).execute("test", { pattern: "*.txt", paths: ["one.txt", "srcc"] }, undefined, undefined, ctx);
+    expect(text(result)).toContain("not found: srcc");
+    expect(text(result)).toContain("1 of 2 requested");
+  });
+  it("reports a glob with no matches when a sibling resolves", async () => {
+    const root = await fixture(); const calls: string[] = [];
+    const result = await createTool(root, calls).execute("test", { pattern: "*.txt", paths: ["one.txt", "build/**"] }, undefined, undefined, ctx);
+    expect(text(result)).toContain("not found: build/**");
   });
 });

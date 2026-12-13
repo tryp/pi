@@ -181,23 +181,29 @@ export function createFindToolDefinition(
 						const inputs = requested.length ? requested : ["."];
 						const searchPaths: string[] = [];
 						const tried: string[] = [];
+						const unresolved: string[] = [];
+						const resolvedRequests: string[] = [];
 						for (const input of inputs) {
 							let tokens = input.trim().split(/\s+/).filter(Boolean);
 							try { await stat(resolveToCwd(input, baseDir)); tokens = [input]; } catch {}
 							for (const token of tokens) {
 							const absolute = resolveToCwd(token, baseDir);
 							tried.push(absolute);
-							try { await stat(absolute); searchPaths.push(absolute); continue; } catch {}
-							if (!/[*?[]/.test(token)) continue;
+							try { await stat(absolute); searchPaths.push(absolute); resolvedRequests.push(token); continue; } catch {}
+							if (!/[*?[]/.test(token)) { unresolved.push(token); continue; }
 							const entries = await readdir(baseDir, { recursive: true, withFileTypes: true }).catch(() => []);
+							let matches = 0;
 							for (const entry of entries) {
 								const full = path.join(entry.parentPath, entry.name);
 								const relative = path.relative(baseDir, full).replace(/\\/g, "/");
-								if (minimatch(relative, token) || minimatch(full, absolute)) searchPaths.push(full);
+								if (minimatch(relative, token) || minimatch(full, absolute)) { searchPaths.push(full); matches++; }
 							}
+							if (matches) resolvedRequests.push(token);
+							else unresolved.push(token);
 						}
 						}
 						const uniqueSearchPaths = [...new Set(searchPaths)];
+						const resolutionNotice = `Resolved targets: ${uniqueSearchPaths.slice(0, 10).map((target) => path.relative(baseDir, target) || ".").join(", ")} (${resolvedRequests.length} of ${resolvedRequests.length + unresolved.length} requested${unresolved.length ? `; not found: ${unresolved.slice(0, 10).join(", ")}` : ""})`;
 						if (!uniqueSearchPaths.length) {
 							settle(() => reject(new Error(`Path not found: ${tried.at(-1)}; tried: ${tried.slice(0, 10).join(", ")}`)));
 							return;
@@ -227,7 +233,7 @@ export function createFindToolDefinition(
 							if (results.length === 0) {
 								settle(() =>
 									resolve({
-										content: [{ type: "text", text: "No files found matching pattern" }],
+										content: [{ type: "text", text: `No files found matching pattern${unresolved.length ? `\n\n[${resolutionNotice}]` : ""}` }],
 										details: undefined,
 									}),
 								);
@@ -242,6 +248,7 @@ export function createFindToolDefinition(
 							let resultOutput = truncation.content;
 							const details: FindToolDetails = {};
 							const notices: string[] = [];
+							if (unresolved.length) notices.push(resolutionNotice);
 							if (resultLimitReached) {
 								notices.push(`${effectiveLimit} results limit reached`);
 								details.resultLimitReached = effectiveLimit;
@@ -352,7 +359,7 @@ export function createFindToolDefinition(
 							if (!output) {
 								settle(() =>
 									resolve({
-										content: [{ type: "text", text: "No files found matching pattern" }],
+										content: [{ type: "text", text: `No files found matching pattern${unresolved.length ? `\n\n[${resolutionNotice}]` : ""}` }],
 										details: undefined,
 									}),
 								);
@@ -372,6 +379,7 @@ export function createFindToolDefinition(
 							let resultOutput = truncation.content;
 							const details: FindToolDetails = {};
 							const notices: string[] = [];
+							if (unresolved.length) notices.push(resolutionNotice);
 							if (resultLimitReached) {
 								notices.push(
 									`${effectiveLimit} results limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`,
