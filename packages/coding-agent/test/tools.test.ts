@@ -497,22 +497,23 @@ describe("Coding Agent Tools", () => {
 			).rejects.toThrow(/overlap/);
 		});
 
-		it("should not partially apply edits when one edit fails", async () => {
-			const testFile = join(testDir, "edit-no-partial.txt");
-			const originalContent = "alpha\nbeta\ngamma\n";
-			writeFileSync(testFile, originalContent);
+		it("applies matching edits and reports a failed hunk", async () => {
+			const testFile = join(testDir, "edit-partial.txt");
+			writeFileSync(testFile, "alpha\nbeta\ngamma\n");
 
-			await expect(
-				editTool.execute("test-call-13", {
-					path: testFile,
-					edits: [
-						{ oldText: "alpha\n", newText: "ALPHA\n" },
-						{ oldText: "missing\n", newText: "MISSING\n" },
-					],
-				}),
-			).rejects.toThrow(/Could not find/);
+			const result = await editTool.execute("test-call-13", {
+				path: testFile,
+				edits: [
+					{ oldText: "alpha\n", newText: "ALPHA\n" },
+					{ oldText: "missing\n", newText: "MISSING\n" },
+				],
+			});
+			const text = getTextOutput(result);
 
-			expect(readFileSync(testFile, "utf-8")).toBe(originalContent);
+			expect((result as typeof result & { isError?: boolean }).isError).toBe(true);
+			expect(text).toContain("Applied 1 of 2 edits.");
+			expect(text).toContain("edits[1]");
+			expect(readFileSync(testFile, "utf-8")).toBe("ALPHA\nbeta\ngamma\n");
 		});
 
 		it("should include EACCES for read-only files", async () => {

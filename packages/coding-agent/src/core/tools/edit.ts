@@ -421,12 +421,36 @@ export function createEditToolDefinition(
 				const { bom, text: content } = splitBom(rawContent);
 				const originalEnding = detectLineEnding(content);
 				const normalizedContent = normalizeToLF(content);
-				const { baseContent, newContent } = applyEditsToNormalizedContent(normalizedContent, edits, path);
+				const { baseContent, newContent, appliedIndices, failures } = applyEditsToNormalizedContent(
+					normalizedContent,
+					edits,
+					path,
+				);
 				throwIfAborted();
+				if (failures.length > 0 && appliedIndices.length === 0) {
+					throw new Error(failures[0].reason);
+				}
 
 				const finalContent = bom + restoreLineEndings(newContent, originalEnding);
 				await ops.writeFile(absolutePath, finalContent);
 				throwIfAborted();
+
+				if (failures.length > 0) {
+					return {
+						isError: true,
+						details: undefined,
+						content: [
+							{
+								type: "text" as const,
+								text: [
+									`Applied ${appliedIndices.length} of ${edits.length} edits.`,
+									...failures.map((failure) => `edits[${failure.index}] failed: ${failure.anchor ?? failure.reason}`),
+									"The file now contains the applied hunks only; re-read it before retrying.",
+								].join("\n"),
+							},
+						],
+					};
+				}
 
 				const diffResult = generateDiffString(baseContent, newContent);
 				const patch = generateUnifiedPatch(path, baseContent, newContent);

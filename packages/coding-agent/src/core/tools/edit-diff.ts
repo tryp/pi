@@ -217,9 +217,17 @@ export interface Edit {
 	newText?: string;
 }
 
+export interface EditFailure {
+	index: number;
+	reason: string;
+	anchor?: string;
+}
+
 export interface AppliedEditsResult {
 	baseContent: string;
 	newContent: string;
+	appliedIndices: number[];
+	failures: EditFailure[];
 }
 
 function findAllOccurrences(content: string, needle: string): MatchPosition[] {
@@ -400,6 +408,20 @@ function findClosestLineHint(content: string, oldText: string): string | undefin
 	return `Closest matching file line (line ${best.line}): ${JSON.stringify(preview)} — the file content may differ from oldText; re-read the file if unsure.`;
 }
 
+function findRecoveryAnchor(content: string, oldText: string): string | undefined {
+	const closest = findClosestLineHint(content, oldText);
+	if (closest) return closest;
+	const lines = content.split("\n");
+	const firstLine = oldText.split("\n").map((line) => line.trim()).find(Boolean);
+	const firstToken = firstLine?.match(/[A-Za-z_][A-Za-z0-9_]*|\d+/)?.[0];
+	const matchingLines = firstToken
+		? lines.flatMap((line, index) => (line.includes(firstToken) ? [index + 1] : [])).slice(0, 3)
+		: [];
+	const anchors = matchingLines.length > 0 ? matchingLines : lines.length > 0 && content.length > 0 ? [1] : [];
+	if (anchors.length === 0) return undefined;
+	return `Recovery anchor: file line${anchors.length === 1 ? "" : "s"} ${anchors.join(", ")} (based on the file's current content); re-read before retrying.`;
+}
+
 /**
  * Describe where each ambiguous match sits (line number + first-line preview)
  * so the model can disambiguate in one retry instead of diffing blind.
@@ -499,11 +521,19 @@ export function applyEditsToNormalizedContent(
 	const replacementBaseContent = usedFuzzyMatch ? normalizeForFuzzyMatch(normalizedContent) : normalizedContent;
 
 	const matchedEdits: MatchedEdit[] = [];
+	const failures: EditFailure[] = [];
 	for (let i = 0; i < normalizedEdits.length; i++) {
 		const edit = normalizedEdits[i];
 		const resolution = resolveFuzzyMatch(replacementBaseContent, edit.oldText);
 		if (resolution.matches.length === 0) {
-			throw getNotFoundError(path, i, normalizedEdits.length, findClosestLineHint(normalizedContent, edit.oldText));
+			const anchor =
+				normalizedEdits.length === 1
+					? findClosestLineHint(normalizedContent, edit.oldText)
+					: findRecoveryAnchor(normalizedContent, edit.oldText);
+			const error = getNotFoundError(path, i, normalizedEdits.length, anchor);
+			if (normalizedEdits.length === 1) throw error;
+			failures.push({ index: i, reason: error.message, anchor });
+			continue;
 		}
 
 		if (resolution.matches.length > 1) {
@@ -537,15 +567,17 @@ export function applyEditsToNormalizedContent(
 	}
 
 	const baseContent = normalizedContent;
-	const newContent = usedFuzzyMatch
-		? applyReplacementsPreservingUnchangedLines(normalizedContent, replacementBaseContent, matchedEdits)
-		: applyReplacements(replacementBaseContent, matchedEdits);
+	const newContent = matchedEdits.length === 0
+		? normalizedContent
+		: usedFuzzyMatch
+			? applyReplacementsPreservingUnchangedLines(normalizedContent, replacementBaseContent, matchedEdits)
+			: applyReplacements(replacementBaseContent, matchedEdits);
 
-	if (baseContent === newContent) {
+	if (baseContent === newContent && failures.length === 0) {
 		throw getNoChangeError(path, normalizedEdits.length);
 	}
 
-	return { baseContent, newContent };
+	return { baseContent, newContent, appliedIndices: matchedEdits.map((edit) => edit.editIndex), failures };
 }
 
 /** Generate a standard unified patch. */

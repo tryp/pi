@@ -224,25 +224,20 @@ describe("applyEditsToNormalizedContent not-found closest-line hint", () => {
 		expect(err).toContain("Match the surrounding newline and target indentation");
 	});
 
-	it("puts the closest-line pointer before a missing multi-edit index", () => {
-		const err = (() => {
-			try {
-				applyEditsToNormalizedContent(
-					"def process(items):\n    result = process_items(items)\n    return result\n",
-					[
-						{ oldText: "result = process_items(items)", newText: "result = process_all(items)" },
-						{ oldText: "def process(items):\n    return None\n", newText: "def process(items):\n    return []\n" },
-					],
-					"svc.py",
-				);
-			} catch (error) {
-				return (error as Error).message;
-			}
-			return "";
-		})();
+	it("returns the closest-line pointer for a missing multi-edit hunk", () => {
+		const result = applyEditsToNormalizedContent(
+			"def process(items):\n    result = process_items(items)\n    return result\n",
+			[
+				{ oldText: "result = process_items(items)", newText: "result = process_all(items)" },
+				{ oldText: "def process(items):\n    return None\n", newText: "def process(items):\n    return []\n" },
+			],
+			"svc.py",
+		);
 
-		expect(err.indexOf("Closest matching file line")).toBeLessThan(err.indexOf("Could not find edits[1]"));
-		expect(err).toContain("Match the surrounding newline and target indentation");
+		expect(result.appliedIndices).toEqual([0]);
+		expect(result.failures[0].index).toBe(1);
+		expect(result.failures[0].anchor).toMatch(/Closest matching file line \(line 1\)/u);
+		expect(result.failures[0].reason).toContain("Match the surrounding newline and target indentation");
 	});
 
 	it("omits the hint when no line is similar", () => {
