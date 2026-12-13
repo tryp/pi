@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Container, Text, truncateToWidth } from "@earendil-works/pi-tui";
-import { spawn } from "child_process";
+import { execFileSync, spawn } from "child_process";
 import { type Static, Type } from "typebox";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import { truncateToVisualLines } from "../../modes/interactive/components/visual-truncate.ts";
@@ -601,7 +601,24 @@ export function createShellToolDefinition(
 				}
 
 				const snapshot = await finishOutput();
-				const { text: outputText, details } = formatOutput(snapshot);
+				let { text: outputText, details } = formatOutput(snapshot);
+				if (exitCode === 127) {
+					const missing = outputText.match(/(?:^|\n)([A-Za-z0-9_.+-]+): command not found(?:\n|$)/);
+					if (missing) {
+						const name = missing[1]!;
+						const alternative = ({ python: "python3", pip: "pip3" } as Record<string, string>)[name];
+						const candidates = [`${spawnContext.cwd}/venv/bin/${alternative ?? name}`, alternative, `${spawnContext.cwd}/venv/bin/${name}`, `${spawnContext.cwd}/.venv/bin/${name}`].filter((value): value is string => Boolean(value));
+						for (const candidate of candidates.slice(0, 3)) {
+							let resolved: string | undefined;
+							if (candidate.includes("/")) {
+								try { await fsAccess(candidate, constants.X_OK); resolved = candidate; } catch {}
+							} else {
+								try { resolved = execFileSync("which", [candidate], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined; } catch {}
+							}
+							if (resolved) { outputText += `\n\nhint: '${name}' is not on PATH; '${resolved}' exists`; break; }
+						}
+					}
+				}
 				if (exitCode !== 0 && exitCode !== null) {
 					throw new Error(appendStatus(outputText, `Command exited with code ${exitCode}`));
 				}
