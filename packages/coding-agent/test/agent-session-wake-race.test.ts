@@ -10,7 +10,7 @@ import {
 	getModel,
 	type Message,
 } from "@earendil-works/pi-ai/compat";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSession } from "../src/core/agent-session.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
@@ -100,6 +100,7 @@ describe("AgentSession wake/prompt preflight race", () => {
 	});
 
 	afterEach(async () => {
+		vi.useRealTimers();
 		for (const gate of preflightGates) gate.resolve();
 		firstProviderResponse.resolve();
 		session?.dispose();
@@ -282,7 +283,8 @@ describe("AgentSession wake/prompt preflight race", () => {
 		expect(delivered).toContain("second user message");
 	});
 
-	it("records one leaked pending-prompt diagnostic when settlement completes", async () => {
+	it("defers the pending-prompt leak witness and records it only if the episode persists", async () => {
+		vi.useFakeTimers();
 		const currentSession = await createSession(0);
 		Object.assign(currentSession, {
 			_userPromptPending: true,
@@ -290,27 +292,47 @@ describe("AgentSession wake/prompt preflight race", () => {
 		});
 		const emitSettled = (currentSession as unknown as { _emitAgentSettled: () => Promise<void> })._emitAgentSettled.bind(currentSession);
 		await emitSettled();
-		await emitSettled();
-		const diagnostics = currentSession.sessionManager
+		const getLeakDiagnostics = () => currentSession.sessionManager
 			.getEntries()
 			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
 			.map((entry) => entry.type === "custom" ? entry.data : undefined)
-			.filter((data): data is { kind: string; site?: string; pendingMs?: number } =>
+			.filter((data): data is { kind: string; site?: string; pendingMs?: number; deferredMs?: number } =>
 				typeof data === "object" && data !== null && "kind" in data && data.kind === "pending_prompt_leak",
 			);
-		expect(diagnostics).toEqual([
-			{ timestamp: expect.any(Number), kind: "pending_prompt_leak", site: "agent_settled", pendingMs: expect.any(Number) },
+		expect(getLeakDiagnostics()).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(4_999);
+		expect(getLeakDiagnostics()).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(getLeakDiagnostics()).toEqual([
+			{
+				timestamp: expect.any(Number),
+				kind: "pending_prompt_leak",
+				site: "agent_settled",
+				pendingMs: expect.any(Number),
+				deferredMs: 5_000,
+			},
 		]);
-		Object.assign(currentSession, { _userPromptPending: false, _userPromptPendingSince: undefined });
+	});
+
+	it("cancels a deferred leak witness when a prompt overlapping settlement completes", async () => {
+		const currentSession = await createSession(1);
+		const prompt = currentSession.prompt("healthy prompt overlapping settlement");
+		await waitFor(() => enteredPreflights === 1, "the prompt preflight hook");
+		vi.useFakeTimers();
+		const emitSettled = (currentSession as unknown as { _emitAgentSettled: () => Promise<void> })._emitAgentSettled.bind(currentSession);
 		await emitSettled();
-		const afterHealthySettle = currentSession.sessionManager
+		preflightGates[0]!.resolve();
+		firstProviderResponse.resolve();
+		await prompt;
+		await vi.advanceTimersByTimeAsync(5_000);
+		const diagnostics = currentSession.sessionManager
 			.getEntries()
 			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
 			.map((entry) => entry.type === "custom" ? entry.data : undefined)
 			.filter((data): data is { kind: string } =>
 				typeof data === "object" && data !== null && "kind" in data && data.kind === "pending_prompt_leak",
 			);
-		expect(afterHealthySettle).toHaveLength(1);
+		expect(diagnostics).toHaveLength(0);
 	});
 
 	it("records one preflight park diagnostic per pending prompt episode", async () => {

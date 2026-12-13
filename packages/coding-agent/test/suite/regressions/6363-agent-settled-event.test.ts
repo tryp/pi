@@ -57,7 +57,7 @@ describe("regression #6363: agent settled event and idle waiting", () => {
 
 		expect(harness.eventsOfType("agent_end").map((event) => event.willRetry)).toEqual([true, false]);
 		expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
-		expect(extensionEvents).toEqual(["agent_end", "agent_end", "agent_settled:false"]);
+		expect(extensionEvents).toEqual(["agent_end", "agent_end", "agent_settled:true"]);
 		expect(publicEvents).toEqual(["agent_settled"]);
 	});
 
@@ -86,7 +86,7 @@ describe("regression #6363: agent settled event and idle waiting", () => {
 		expect(getUserTexts(harness)).toEqual(["hello", "status follow-up"]);
 		expect(harness.eventsOfType("agent_end")).toHaveLength(2);
 		expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
-		expect(settledIdleStates).toEqual([false]);
+		expect(settledIdleStates).toEqual([true]);
 	});
 
 	it("extension command waitForIdle waits for session-level settlement", async () => {

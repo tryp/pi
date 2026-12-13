@@ -130,6 +130,7 @@ import { addUsageToTotals, createUsageTotals } from "./usage-totals.ts";
 
 const DEFAULT_COMPACTION_EXIT_WAIT_MS = 120_000;
 const PREFLIGHT_PARK_THRESHOLD_MS = 300_000;
+const PENDING_PROMPT_LEAK_RECHECK_MS = 5_000;
 
 /**
  * Tokens that must have been added since the last pre-send compaction before the
@@ -451,6 +452,8 @@ export class AgentSession {
 	private _nextAutonomousWakeQueueKey = 0;
 	private _userPromptPending = false;
 	private _userPromptPendingSince: number | undefined;
+	private _userPromptPendingGeneration = 0;
+	private _pendingPromptLeakTimer: ReturnType<typeof setTimeout> | undefined;
 	private _pendingPromptLeakRecorded = false;
 	private _preflightParkDiagnosticRecorded = false;
 	private _wakeDeliveryCounts: Partial<Record<"nextTurn" | "streaming" | "settling" | "preflight_gap" | "idle", number>> = {};
@@ -779,8 +782,32 @@ export class AgentSession {
 	private _clearUserPromptPending(): void {
 		this._userPromptPending = false;
 		this._userPromptPendingSince = undefined;
+		this._userPromptPendingGeneration++;
+		if (this._pendingPromptLeakTimer !== undefined) {
+			clearTimeout(this._pendingPromptLeakTimer);
+			this._pendingPromptLeakTimer = undefined;
+		}
 		this._pendingPromptLeakRecorded = false;
 		this._preflightParkDiagnosticRecorded = false;
+	}
+
+	private _schedulePendingPromptLeakCheck(): void {
+		if (!this._userPromptPending || this._pendingPromptLeakTimer !== undefined || this._pendingPromptLeakRecorded) return;
+		const generation = this._userPromptPendingGeneration;
+		this._pendingPromptLeakTimer = setTimeout(() => {
+			this._pendingPromptLeakTimer = undefined;
+			if (!this._userPromptPending || generation !== this._userPromptPendingGeneration || this._pendingPromptLeakRecorded) {
+				return;
+			}
+			this._pendingPromptLeakRecorded = true;
+			this._appendDiagnostic({
+				kind: "pending_prompt_leak",
+				site: "agent_settled",
+				pendingMs: Math.max(0, Date.now() - (this._userPromptPendingSince ?? Date.now())),
+				deferredMs: PENDING_PROMPT_LEAK_RECHECK_MS,
+			});
+		}, PENDING_PROMPT_LEAK_RECHECK_MS);
+		this._pendingPromptLeakTimer.unref?.();
 	}
 
 	private _appendDiagnostic(data: Record<string, unknown>): void {
@@ -1011,14 +1038,7 @@ export class AgentSession {
 				if (runner === this._extensionRunner) this._emit({ type: "agent_settled" });
 			}
 		} finally {
-			if (this._userPromptPending && !this._pendingPromptLeakRecorded) {
-				this._pendingPromptLeakRecorded = true;
-				this._appendDiagnostic({
-					kind: "pending_prompt_leak",
-					site: "agent_settled",
-					pendingMs: Math.max(0, Date.now() - (this._userPromptPendingSince ?? Date.now())),
-				});
-			}
+			this._schedulePendingPromptLeakCheck();
 			this._isAgentSettling = false;
 			this._agentSettlingWakeGeneration = undefined;
 			this._resolveIdleWaitIfIdle();
@@ -2198,6 +2218,7 @@ export class AgentSession {
 			// before any asynchronous input processing can let the wake run.
 			this._userPromptPending = true;
 			this._userPromptPendingSince = Date.now();
+			this._userPromptPendingGeneration++;
 			this._pendingPromptLeakRecorded = false;
 			this._preflightParkDiagnosticRecorded = false;
 			// Keep an active wake continuation valid so it can deliver this prompt if it
@@ -4114,7 +4135,7 @@ export class AgentSession {
 				getModel: () => this.model,
 				getScopedModels: () => this._scopedModels,
 				// These are exactly the states where a triggerTurn send queues instead of running.
-				isIdle: () => this.isIdle && !this._isAgentSettling && !this._userPromptPending,
+				isIdle: () => this.isIdle && !this._userPromptPending,
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 				getSignal: () => this.agent.signal,
 				abort: () => {
