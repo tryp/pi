@@ -3489,9 +3489,13 @@ export class InteractiveMode {
 					if (entries[0]?.type !== "compaction") {
 						throw new Error("Completed compaction is missing from the session context");
 					}
-					this.chatContainer.clear();
-					// The latest compaction is prepended for model context; append it below at its chronological position.
-					this.renderSessionEntries(entries.slice(1));
+					if (this.ui.mode === "regular") {
+						this.commitTranscriptAboveViewport();
+					} else {
+						this.chatContainer.clear();
+						// The latest compaction is prepended for model context; append it below at its chronological position.
+						this.renderSessionEntries(entries.slice(1));
+					}
 					const compactionSummary = createCompactionSummaryMessage(
 						event.result.summary,
 						event.result.tokensBefore,
@@ -3863,6 +3867,39 @@ export class InteractiveMode {
 	 * @param options.updateFooter Update footer state
 	 * @param options.populateHistory Add user messages to editor history
 	 */
+	private commitTranscriptAboveViewport(): void {
+		if (this.ui.mode !== "regular") return;
+		const width = this.ui.terminal.columns;
+		const height = this.ui.terminal.rows;
+		const children = [...this.chatContainer.children];
+		const childLineCounts = children.map((child) => child.render(width).length);
+		const maxLines = childLineCounts.reduce((total, lines) => total + lines, 0) - height;
+		let requestedLines = 0;
+		let componentCount = 0;
+		for (const childLines of childLineCounts) {
+			if (requestedLines + childLines > maxLines) break;
+			requestedLines += childLines;
+			componentCount++;
+		}
+
+		let committedLines = 0;
+		let removedComponents = 0;
+		if (componentCount > 0 && this.ui.commitScrollback(requestedLines)) {
+			const removed = new Set(children.slice(0, componentCount));
+			for (const component of removed) this.chatContainer.removeChild(component);
+			for (const [entryId, component] of this.renderedEntryComponents ?? []) {
+				if (removed.has(component)) this.renderedEntryComponents?.delete(entryId);
+			}
+			committedLines = requestedLines;
+			removedComponents = componentCount;
+		}
+		this.sessionManager.appendCustomEntry("pi.compaction_transcript_commit", {
+			requestedLines,
+			committedLines,
+			removedComponents,
+		});
+	}
+
 	private renderSessionEntries(entries: SessionEntry[], options: RenderSessionOptions = {}): void {
 		this.renderedEntryComponents ??= new Map();
 		this.renderedEntryComponents.clear();

@@ -154,6 +154,18 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.previousViewportTop = state.previousViewportTop;
 	}
 
+	/** The terminal scrollback already holds these rows, so committing them changes no screen output. */
+	commitScrollback(lines: number): boolean {
+		if (lines <= 0 || lines > this.previousViewportTop) return false;
+		this.previousLines.splice(0, lines);
+		this.previousKittyImageIds = this.collectKittyImageIds(this.previousLines);
+		this.cursorRow = Math.max(0, this.cursorRow - lines);
+		this.hardwareCursorRow = Math.max(0, this.hardwareCursorRow - lines);
+		this.maxLinesRendered = Math.max(0, this.maxLinesRendered - lines);
+		this.previousViewportTop -= lines;
+		return true;
+	}
+
 	protected override resetRenderState(): void {
 		this.previousLines = [];
 		this.previousWidth = -1;

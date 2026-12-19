@@ -307,6 +307,12 @@ export interface TUI extends Component {
 	readonly fullRedraws: number;
 	addChild(component: Component): void;
 	removeChild(component: Component): void;
+	/**
+	 * Commit `lines` rendered rows that are already above the visible viewport to the
+	 * terminal scrollback. All-or-nothing: returns false without changing state when the
+	 * renderer keeps no scrollback (fullscreen) or the rows would reach into the viewport.
+	 */
+	commitScrollback(lines: number): boolean;
 	clear(): void;
 	getShowHardwareCursor(): boolean;
 	setShowHardwareCursor(enabled: boolean): void;
@@ -386,6 +392,15 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	protected abstract doRender(): void;
+
+	/**
+	 * Commit `lines` rendered rows that are already above the visible viewport to the
+	 * terminal scrollback. All-or-nothing: returns false without changing state when the
+	 * renderer keeps no scrollback (fullscreen) or the rows would reach into the viewport.
+	 */
+	commitScrollback(_lines: number): boolean {
+		return false;
+	}
 
 	protected resetRenderState(): void {}
 

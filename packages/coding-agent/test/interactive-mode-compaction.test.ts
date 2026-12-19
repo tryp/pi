@@ -135,6 +135,8 @@ describe("InteractiveMode compaction events", () => {
 			tokensBefore: 100,
 			usage,
 		};
+		const firstComponent = { render: () => Array.from({ length: 10 }, () => "first") };
+		const secondComponent = { render: () => Array.from({ length: 10 }, () => "second") };
 		const fakeThis = {
 			isInitialized: true,
 			footer: { invalidate: vi.fn() },
@@ -142,9 +144,21 @@ describe("InteractiveMode compaction events", () => {
 			autoCompactionLoader: undefined,
 			defaultEditor: {},
 			statusContainer: { clear: vi.fn() },
-			chatContainer: { clear: vi.fn() },
-			sessionManager: { buildContextEntries: vi.fn().mockReturnValue([latestCompaction, previousCompaction]) },
+			chatContainer: {
+				clear: vi.fn(),
+				children: [firstComponent, secondComponent],
+				removeChild: vi.fn((component: (typeof firstComponent | typeof secondComponent)) => {
+					const index = fakeThis.chatContainer.children.indexOf(component);
+					if (index !== -1) fakeThis.chatContainer.children.splice(index, 1);
+				}),
+			},
+			sessionManager: {
+				buildContextEntries: vi.fn().mockReturnValue([latestCompaction, previousCompaction]),
+				appendCustomEntry: vi.fn(),
+			},
+			renderedEntryComponents: new Map(),
 			renderSessionEntries: vi.fn(),
+			commitTranscriptAboveViewport: vi.fn(),
 			addMessageToChat: vi.fn(),
 			addCompactionCostNotice: vi.fn(),
 			showError: vi.fn(),
@@ -152,8 +166,18 @@ describe("InteractiveMode compaction events", () => {
 			clearStatusIndicator: vi.fn(),
 			flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
 			settingsManager: { getShowTerminalProgress: () => false },
-			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
+			ui: {
+				mode: "regular",
+				terminal: { columns: 80, rows: 10, setProgress: vi.fn() },
+				commitScrollback: vi.fn().mockReturnValue(true),
+				requestRender: vi.fn(),
+			},
 		};
+
+		const commitTranscript = Reflect.get(InteractiveMode.prototype, "commitTranscriptAboveViewport") as (
+			this: typeof fakeThis,
+		) => void;
+		fakeThis.commitTranscriptAboveViewport.mockImplementation(() => commitTranscript.call(fakeThis));
 
 		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
 			this: typeof fakeThis,
@@ -179,8 +203,18 @@ describe("InteractiveMode compaction events", () => {
 			willRetry: false,
 		});
 
-		expect(fakeThis.chatContainer.clear).toHaveBeenCalledTimes(1);
-		expect(fakeThis.renderSessionEntries).toHaveBeenCalledWith([previousCompaction]);
+		expect(fakeThis.chatContainer.clear).not.toHaveBeenCalled();
+		expect(fakeThis.renderSessionEntries).not.toHaveBeenCalled();
+		expect(fakeThis.ui.commitScrollback).toHaveBeenCalledWith(10);
+		expect(fakeThis.ui.commitScrollback.mock.invocationCallOrder[0]).toBeLessThan(
+			fakeThis.addMessageToChat.mock.invocationCallOrder[0],
+		);
+		expect(fakeThis.chatContainer.children).toEqual([secondComponent]);
+		expect(fakeThis.sessionManager.appendCustomEntry).toHaveBeenCalledWith("pi.compaction_transcript_commit", {
+			requestedLines: 10,
+			committedLines: 10,
+			removedComponents: 1,
+		});
 		expect(fakeThis.addMessageToChat).toHaveBeenCalledTimes(1);
 		expect(fakeThis.addMessageToChat).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -195,6 +229,26 @@ describe("InteractiveMode compaction events", () => {
 			usage,
 		});
 		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
+
+		fakeThis.chatContainer.children.splice(0, fakeThis.chatContainer.children.length, firstComponent, secondComponent);
+		fakeThis.chatContainer.removeChild.mockClear();
+		fakeThis.ui.commitScrollback.mockReset().mockReturnValue(false);
+		fakeThis.sessionManager.appendCustomEntry.mockClear();
+		await handleEvent.call(fakeThis, {
+			type: "compaction_end",
+			reason: "manual",
+			result: { tokensBefore: 123, summary: "summary", usage },
+			aborted: false,
+			willRetry: false,
+		});
+		expect(fakeThis.ui.commitScrollback).toHaveBeenCalledWith(10);
+		expect(fakeThis.chatContainer.removeChild).not.toHaveBeenCalled();
+		expect(fakeThis.chatContainer.children).toEqual([firstComponent, secondComponent]);
+		expect(fakeThis.sessionManager.appendCustomEntry).toHaveBeenCalledWith("pi.compaction_transcript_commit", {
+			requestedLines: 10,
+			committedLines: 0,
+			removedComponents: 0,
+		});
 
 		await handleEvent.call(fakeThis, {
 			type: "compaction_end",
@@ -223,6 +277,19 @@ describe("InteractiveMode compaction events", () => {
 			willRetry: false,
 		});
 		expect(fakeThis.showStatus).toHaveBeenCalledWith("Auto-compaction cancelled");
+
+		fakeThis.ui.mode = "fullscreen";
+		fakeThis.chatContainer.clear.mockClear();
+		fakeThis.renderSessionEntries.mockClear();
+		await handleEvent.call(fakeThis, {
+			type: "compaction_end",
+			reason: "manual",
+			result: { tokensBefore: 123, summary: "summary", usage },
+			aborted: false,
+			willRetry: false,
+		});
+		expect(fakeThis.chatContainer.clear).toHaveBeenCalledTimes(1);
+		expect(fakeThis.renderSessionEntries).toHaveBeenCalledWith([previousCompaction]);
 	});
 
 	test("preserves steering behavior when flushing into an active agent run", async () => {

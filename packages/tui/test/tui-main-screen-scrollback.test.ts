@@ -56,8 +56,7 @@ describe("TUI full redraw scrollback handling", () => {
 		);
 		terminal.takeWrites();
 
-		// Changing a line above the viewport forces the full-redraw fallback, like
-		// replacing the transcript after compaction does.
+		// Changing a line above the viewport forces the full-redraw fallback.
 		content.setLines(createLines("after").slice(0, 6));
 		tui.requestRender();
 		await terminal.waitForRender();
@@ -111,6 +110,36 @@ describe("TUI full redraw scrollback handling", () => {
 		assert.ok(!editWrites.includes("\x1b[2J"), "the next in-place edit must not clear the viewport");
 		assert.ok(terminal.getViewport()[2]?.includes("edited-2"), "the next edit must land on its expected row");
 
+		tui.stop();
+	});
+
+	it("commits rows above the viewport before appending without redrawing", async () => {
+		const terminal = new RecordingTerminal(40, 10);
+		const tui = new TuiMainScreen(terminal);
+		const content = new MutableLines(createLines("before"));
+		const fullRenderEvents: TuiFullRenderEvent[] = [];
+		tui.onFullRender = (event) => fullRenderEvents.push(event);
+		tui.addChild(content);
+		tui.start();
+		await terminal.waitForRender();
+		const viewportBefore = terminal.getViewport().map((line) => line.trim()).filter(Boolean);
+		terminal.takeWrites();
+
+		assert.equal(tui.commitScrollback(20), true);
+		assert.equal(terminal.takeWrites(), "", "committing rows must not write to the terminal");
+		const stateAfterCommit = tui.captureRenderState();
+		assert.equal(tui.commitScrollback(21), false, "a commit reaching into the viewport must be rejected");
+		assert.deepStrictEqual(tui.captureRenderState(), stateAfterCommit, "a rejected commit must leave renderer state unchanged");
+
+		content.setLines([...createLines("before").slice(20), "appended"]);
+		tui.requestRender();
+		await terminal.waitForRender();
+		const emitted = terminal.takeWrites();
+		assert.deepStrictEqual(fullRenderEvents, []);
+		assert.ok(!emitted.includes(`\x1b[10;1H${"\r\n".repeat(10)}`));
+		assert.ok(!emitted.includes("\x1b[2J") && !emitted.includes("\x1b[3J"));
+		const viewportAfter = terminal.getViewport().map((line) => line.trim()).filter(Boolean);
+		assert.deepStrictEqual(viewportAfter, [...viewportBefore.slice(1), "appended"]);
 		tui.stop();
 	});
 
