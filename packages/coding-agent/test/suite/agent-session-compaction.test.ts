@@ -4,11 +4,15 @@ import {
 	type Context,
 	createAssistantMessageEventStream,
 	fauxAssistantMessage,
+	fauxToolCall,
 	type Model,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { estimateContextTokens, estimateTokens, estimateToolSchemaTokens } from "../../src/core/compaction/index.ts";
+import { createAgentSession } from "../../src/core/sdk.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
 import { createHarness, getUserTexts, type Harness } from "./harness.ts";
 
 type SessionWithCompactionInternals = {
@@ -95,12 +99,70 @@ function seedCompactableSession(harness: Harness): void {
 
 describe("AgentSession compaction characterization", () => {
 	const harnesses: Harness[] = [];
+	const cleanups: Array<() => void> = [];
+
+	it("uses compacted loop history plus the completed tool turn on the next request", async () => {
+		const modelHarness = await createHarness();
+		harnesses.push(modelHarness);
+		const model = modelHarness.getModel();
+		const sessionManager = SessionManager.inMemory(process.cwd());
+		const { session } = await createAgentSession({
+			model,
+			sessionManager,
+			customTools: [{
+				name: "missing_tool",
+				label: "missing tool",
+				description: "test tool",
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text", text: "tool result" }], details: undefined }),
+			}],
+		});
+		cleanups.push(() => session.dispose());
+		const oldMessage: AgentMessage = { role: "user", content: "old history", timestamp: Date.now() };
+		const summary: AgentMessage = { role: "user", content: "compacted history", timestamp: Date.now() };
+		session.agent.state.messages = [oldMessage];
+		let compactOnce = true;
+		vi.spyOn(session, "compactBeforeSubmit").mockImplementation(async () => {
+			if (!compactOnce) return undefined;
+			compactOnce = false;
+			session.agent.state.messages = [summary];
+			return [summary];
+		});
+		const loopContexts: AgentMessage[][] = [];
+		const productionTransformContext = session.agent.transformContext;
+		if (!productionTransformContext) throw new Error("Expected SDK transformContext");
+		session.agent.transformContext = async (messages) => {
+			const transformed = await productionTransformContext(messages);
+			loopContexts.push(messages.slice());
+			return transformed;
+		};
+		let calls = 0;
+		session.agent.streamFunction = (model) => {
+			const stream = createAssistantMessageEventStream();
+			const message = calls++ === 0
+				? { ...fauxAssistantMessage(fauxToolCall("missing_tool", {}), { stopReason: "toolUse" }), api: model.api, provider: model.provider, model: model.id, usage: createUsage(1) }
+				: { ...fauxAssistantMessage("done"), api: model.api, provider: model.provider, model: model.id, usage: createUsage(1) };
+			queueMicrotask(() => stream.push({ type: "done", reason: calls === 1 ? "toolUse" : "stop", message }));
+			return stream;
+		};
+
+		await session.agent.prompt("new prompt");
+
+		expect(loopContexts).toHaveLength(2);
+		expect(JSON.stringify(loopContexts[1])).toContain("compacted history");
+		expect(JSON.stringify(loopContexts[1])).not.toContain("old history");
+		expect(loopContexts[1].some((message) => message.role === "assistant")).toBe(true);
+		expect(loopContexts[1].some((message) => message.role === "toolResult")).toBe(true);
+	});
 
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 		while (harnesses.length > 0) {
 			harnesses.pop()?.cleanup();
+		}
+		while (cleanups.length > 0) {
+			cleanups.pop()?.();
 		}
 	});
 

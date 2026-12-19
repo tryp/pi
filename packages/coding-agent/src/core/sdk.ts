@@ -618,6 +618,12 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// This hook runs before the request is assembled and before the stream
 			// inactivity watchdog is armed, which is why the gate lives here.
 			const compacted = await sessionRef.current?.compactBeforeSubmit();
+			if (compacted) {
+				// Keep the loop's request-local context aligned with the persisted
+				// compaction. Mutate only the loop snapshot, before extension context
+				// transforms run, so request-only transforms are never persisted.
+				messages.splice(0, messages.length, ...compacted);
+			}
 			const source = compacted ?? messages;
 			const runner = extensionRunnerRef.current;
 			const instrumentation = cacheOperationInstrumentation;
