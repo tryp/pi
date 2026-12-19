@@ -914,6 +914,36 @@ describe("cache miss attribution", () => {
 		expect(outcome).not.toHaveProperty("cacheMissVerdict");
 	});
 
+	it("attributes a changed OpenAI system prompt after unchanged tools", () => {
+		const request = mutableRequestRecord();
+		request.segments = [
+			...Array.from({ length: 48 }, (_, index) => ({
+				name: "tools" as const,
+				byteLength: 10,
+				hmacSha256: String(index).padStart(64, "0"),
+			})),
+			{ name: "system", byteLength: 51_848, hmacSha256: "b".repeat(64) },
+			{ name: "message", byteLength: 10, hmacSha256: "c".repeat(64) },
+		];
+		request.prefixComparable = true;
+		request.previousCommonPrefixSegments = 48;
+		request.previousSegmentCount = 50;
+		expect(classifyCacheMissComparison(request)).toEqual({ kind: "system_prompt_changed" });
+	});
+
+	it("keeps a later system message in history classified as a rewrite", () => {
+		const request = mutableRequestRecord();
+		request.segments = [
+			{ name: "system", byteLength: 10, hmacSha256: "a".repeat(64) },
+			{ name: "message", byteLength: 10, hmacSha256: "b".repeat(64) },
+			{ name: "system", byteLength: 10, hmacSha256: "c".repeat(64) },
+		];
+		request.prefixComparable = true;
+		request.previousCommonPrefixSegments = 2;
+		request.previousSegmentCount = 3;
+		expect(classifyCacheMissComparison(request)).toEqual({ kind: "messages_rewritten", reasons: [] });
+	});
+
 	it("classifies changed prompt segments and recorded message rewrites", () => {
 		const system = mutableRequestRecord();
 		system.segments = [

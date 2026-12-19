@@ -254,7 +254,11 @@ export function classifyCacheMissComparison(
 	const headLimit = Math.min(headKeptCurrent, headKeptPrevious);
 	const headChanged = common < headLimit;
 	const changedSegment = headChanged ? segments[common] : undefined;
-	if (headChanged && common === 0 && changedSegment?.name === "system") return { kind: "system_prompt_changed" };
+	const firstSystemSegment = segments.findIndex(
+		(segment: CacheTelemetryRequestRecord["segments"][number]) => segment.name === "system",
+	);
+	if (headChanged && common === firstSystemSegment && changedSegment?.name === "system")
+		return { kind: "system_prompt_changed" };
 	const operationChanges = request.operationChanges;
 	const changedTools = segments.filter((segment, index) => segment.name === "tools" && index >= common).length;
 	if (
