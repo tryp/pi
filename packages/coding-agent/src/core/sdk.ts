@@ -671,8 +671,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 						"post_context",
 						"agent_main",
 					);
+					// Compare the next stage against the same representation the agent loop submits.
+					// Raw custom/summary messages convert to user messages before streamFn; comparing
+					// that conversion against raw messages would report every request as rewritten.
 					postContextSnapshot = {
-						messages: cloneMessagesForObservation(finalized),
+						messages: cloneMessagesForObservation(convertToLlmWithBlockImages(finalized)),
 						systemPrompt: agent.state.systemPrompt ?? "",
 						tools: cloneToolsForObservation(agent.state.tools),
 					};

@@ -489,6 +489,40 @@ it("retains no-prior-request after compaction and model changes", async () => {
 	}
 });
 
+it("does not report raw-to-provider message conversion as a within-request history rewrite", async () => {
+	const previousTelemetry = process.env.PI_CACHE_TELEMETRY;
+	process.env.PI_CACHE_TELEMETRY = "1";
+	const root = mkdtempSync(join(tmpdir(), "pi-sdk-codex-conversion-"));
+	const agentDir = join(root, "agent");
+	const cwd = join(root, "project");
+	vi.stubGlobal("fetch", offlineCodexFetch([]));
+	let session: Awaited<ReturnType<typeof createOfflineCodexSession>>["session"] | undefined;
+	try {
+		mkdirSync(agentDir, { recursive: true });
+		mkdirSync(cwd, { recursive: true });
+		({ session } = await createOfflineCodexSession(agentDir, cwd, 390_000));
+		session.agent.transport = "sse";
+		await session.prompt("conversion baseline request");
+		await session.dispose();
+		const operations = cacheOperationRecords(agentDir).filter(
+			(record) =>
+				record.kind === "cache_context_operation" &&
+				record.contextStage === "stream_input" &&
+				record.surface === "messages" &&
+				record.comparisonScope === "within_request",
+		);
+		expect(operations.length).toBeGreaterThan(0);
+		expect(operations.every((record) => record.reason === "unchanged")).toBe(true);
+	} finally {
+		await session?.dispose();
+		vi.unstubAllGlobals();
+		if (previousTelemetry === undefined) delete process.env.PI_CACHE_TELEMETRY;
+		else process.env.PI_CACHE_TELEMETRY = previousTelemetry;
+		for (const writer of capturedWriters.values) await writer.flush();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 it("keeps a genuinely fresh session unavailable until it has a prior request", async () => {
 	const previousTelemetry = process.env.PI_CACHE_TELEMETRY;
 	process.env.PI_CACHE_TELEMETRY = "1";

@@ -872,6 +872,34 @@ describe("cache miss attribution", () => {
 		expect(outcome).not.toHaveProperty("cacheMissVerdict");
 	});
 
+	it("ignores handler observations and within-request rewrites when labeling provider_cache", async () => {
+		const requestId = "23232323232323232323232323232323";
+		const handlerAndStage = [
+			{
+				...providerCacheOperation(requestId, "tool_result", "unavailable"),
+				operation: "handler" as const,
+				comparisonScope: undefined,
+				comparisonBasis: undefined,
+				unavailableCause: "no_comparison" as const,
+			},
+			{
+				...providerCacheOperation(requestId, "messages", "history_rewrite"),
+				comparisonScope: "within_request" as const,
+				contextStage: "stream_input" as const,
+			},
+		];
+		const saved = await writeCacheMissRecords([
+			providerCacheRequest(requestId),
+			...handlerAndStage,
+			providerCacheOperation(requestId, "messages", "append"),
+			providerCacheOperation(requestId, "system_prompt"),
+			providerCacheOperation(requestId, "tools"),
+			providerCacheOutcome(requestId, 11_800, 0),
+		]);
+		const outcome = saved.find((record) => record.kind === "cache_request_outcome");
+		expect(outcome).toMatchObject({ cacheMissVerdict: "provider_cache" });
+	});
+
 	it("keeps a miss unknown when any surface has no comparator", async () => {
 		const requestId = "33333333333333333333333333333333";
 		const unavailable = {
@@ -985,6 +1013,24 @@ describe("cache miss attribution", () => {
 		expect(classifyCacheMissComparison(rewritten, [operation])).toEqual({
 			kind: "messages_rewritten",
 			reasons: ["sidecar_gate"],
+		});
+		const withinOnly = mutableRequestRecord();
+		withinOnly.segments = [
+			{ name: "system", byteLength: 10, hmacSha256: "a".repeat(64) },
+			{ name: "message", byteLength: 10, hmacSha256: "b".repeat(64) },
+		];
+		withinOnly.prefixComparable = true;
+		withinOnly.previousCommonPrefixSegments = 2;
+		withinOnly.previousSegmentCount = 2;
+		withinOnly.truncatedSegmentCount = 0;
+		const withinStage: CacheOperationObservation = {
+			...operation,
+			operation: "final_context",
+			comparisonScope: "within_request",
+			contextStage: "stream_input",
+		};
+		expect(classifyCacheMissComparison(withinOnly, [withinStage])).toEqual({
+			kind: "prefix_identical_provider_side",
 		});
 	});
 

@@ -271,7 +271,12 @@ export function classifyCacheMissComparison(
 	const rewriteReasons = [
 		...new Set(
 			operations
-				.filter((operation) => operation.surface === "messages" && operation.reason === "history_rewrite")
+				.filter(
+					(operation) =>
+						operation.surface === "messages" &&
+						operation.reason === "history_rewrite" &&
+						operation.comparisonScope !== "within_request",
+				)
 				.map((operation) => operation.annotation?.reason)
 				.filter((reason) => reason !== undefined && reason !== "unavailable"),
 		),
@@ -976,28 +981,26 @@ function isProviderCacheMiss(
 		return false;
 	}
 
-	if (operations.length === 0) return false;
-	const observedSurfaces = new Set<string>();
+	// Only the request-wide final_context comparison describes what the provider
+	// received. Handler observations (including tool_result annotations that carry
+	// no comparison) and within-request stage differences do not belong in this gate.
+	const acrossRequest = operations.filter(
+		(operation) => operation.operation === "final_context" && operation.comparisonScope === "across_requests",
+	);
+	if (acrossRequest.length === 0) return false;
 	const comparedSurfaces = new Set<string>();
-	for (const operation of operations) {
+	for (const operation of acrossRequest) {
 		if (
 			(operation.reason !== "unchanged" && operation.reason !== "append") ||
 			operation.unavailableCause !== undefined ||
-			(operation.comparisonScope !== "within_request" && operation.comparisonScope !== "across_requests")
+			operation.comparisonBasis !== "prior_available"
 		) {
 			return false;
 		}
-		observedSurfaces.add(operation.surface);
-		if (operation.comparisonScope === "across_requests") {
-			if (operation.comparisonBasis !== "prior_available") return false;
-			comparedSurfaces.add(operation.surface);
-		}
+		comparedSurfaces.add(operation.surface);
 	}
-	// Require the three request-wide surfaces and a prior comparator for every observed surface.
-	return (
-		REQUIRED_CACHE_MISS_SURFACES.every((surface) => comparedSurfaces.has(surface)) &&
-		[...observedSurfaces].every((surface) => comparedSurfaces.has(surface))
-	);
+	// Require a prior comparator for all three request-wide surfaces.
+	return REQUIRED_CACHE_MISS_SURFACES.every((surface) => comparedSurfaces.has(surface));
 }
 
 export async function createLocalCacheTelemetryWriter(
