@@ -310,7 +310,8 @@ describe("pre-send compaction gate", () => {
 		expect(compacted).toBeUndefined();
 	});
 
-	it("does not compact twice for the same post-compaction message list", async () => {		const messages = [userMessage("m".repeat(4_000))];
+	it("does not compact twice for the same post-compaction message list", async () => {
+		const messages = [userMessage("m".repeat(4_000))];
 		const size = estimate(messages);
 		const calls: Array<[string, boolean]> = [];
 		const { session } = fakeSession({ messages, maxContextTokens: Math.ceil(size / 0.95), compactionCalls: calls });
@@ -405,7 +406,7 @@ describe("pre-send compaction gate", () => {
 			fired: false,
 			skippedReason: "below-growth-floor",
 			prefixUnchanged: true,
-			minGrowthTokens: 10_000,
+			minGrowthTokens: 15_001,
 		});
 	});
 
@@ -432,6 +433,58 @@ describe("pre-send compaction gate", () => {
 		// Substantial new content: well above the growth floor.
 		session.agent.state.messages = [...session.agent.state.messages, userMessage("w".repeat(80_000 * 4))];
 
+		expect(await internals.compactBeforeSubmit.call(session as unknown as SessionInternals)).toEqual([retained]);
+		expect(calls).toEqual([
+			["cache-expiry", false],
+			["cache-expiry", false],
+		]);
+	});
+
+	it("requires scaled growth after a large retained tail before repeating cache-expiry", async () => {
+		const messages = [userMessage("m".repeat(150_000 * 4))];
+		const calls: Array<[string, boolean]> = [];
+		const { session } = fakeSession({
+			messages,
+			cacheExpiryPreflight: true,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS,
+			compactionCalls: calls,
+		});
+		const retained = userMessage("r".repeat(150_000 * 4));
+		session._runAutoCompaction = async (reason: string, willRetry: boolean) => {
+			calls.push([reason, willRetry]);
+			session._cacheExpiryPreflightOutcome = "compacted";
+			session.agent.state.messages = [retained];
+			return true;
+		};
+
+		expect(await internals.compactBeforeSubmit.call(session as unknown as SessionInternals)).toEqual([retained]);
+		// 30k added on a 150k compacted context is only 20%, below the 25% floor.
+		session.agent.state.messages = [...session.agent.state.messages, userMessage("w".repeat(30_000 * 4))];
+		expect(await internals.compactBeforeSubmit.call(session as unknown as SessionInternals)).toBeUndefined();
+		expect(calls).toEqual([["cache-expiry", false]]);
+	});
+
+	it("still compacts for cache expiry after enough new work following a large retained tail", async () => {
+		const messages = [userMessage("m".repeat(150_000 * 4))];
+		const calls: Array<[string, boolean]> = [];
+		const { session } = fakeSession({
+			messages,
+			cacheExpiryPreflight: true,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS,
+			compactionCalls: calls,
+		});
+		const retained = userMessage("r".repeat(150_000 * 4));
+		session._runAutoCompaction = async (reason: string, willRetry: boolean) => {
+			calls.push([reason, willRetry]);
+			session._cacheExpiryPreflightOutcome = "compacted";
+			session.agent.state.messages = [retained];
+			return true;
+		};
+
+		expect(await internals.compactBeforeSubmit.call(session as unknown as SessionInternals)).toEqual([retained]);
+		session.agent.state.messages = [...session.agent.state.messages, userMessage("w".repeat(40_000 * 4))];
 		expect(await internals.compactBeforeSubmit.call(session as unknown as SessionInternals)).toEqual([retained]);
 		expect(calls).toEqual([
 			["cache-expiry", false],

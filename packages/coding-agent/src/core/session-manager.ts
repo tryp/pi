@@ -596,18 +596,24 @@ export function buildSessionContext(
 		}
 	}
 	const quarantined = collectQuarantinedReasoningIds(path);
-	const messages = buildContextEntries(entries, leafId, byId).flatMap((entry) => {
-		const contextMessages = sessionEntryToContextMessages(entry).map((m) =>
-			stripQuarantinedReasoning(m, quarantined),
-		);
-		if (!staleUsageEntryIds.has(entry.id)) return contextMessages;
-		return contextMessages.map((message) => {
-			if (message.role !== "assistant" || !("usage" in message)) return message;
-			const rebuiltMessage = { ...message };
-			Object.defineProperty(rebuiltMessage, INVALIDATED_CONTEXT_USAGE_ANCHOR, { value: true, enumerable: true });
-			return rebuiltMessage;
+	const messages = buildContextEntries(entries, leafId, byId)
+		// A rolling compaction may keep an earlier compaction entry before the
+		// new cut. That summary is already merged into the latest summary;
+		// re-injecting it duplicates stale state in the model context. Keep it
+		// in buildContextEntries for transcript rendering.
+		.filter((entry, index) => entry.type !== "compaction" || index === 0)
+		.flatMap((entry) => {
+			const contextMessages = sessionEntryToContextMessages(entry).map((m) =>
+				stripQuarantinedReasoning(m, quarantined),
+			);
+			if (!staleUsageEntryIds.has(entry.id)) return contextMessages;
+			return contextMessages.map((message) => {
+				if (message.role !== "assistant" || !("usage" in message)) return message;
+				const rebuiltMessage = { ...message };
+				Object.defineProperty(rebuiltMessage, INVALIDATED_CONTEXT_USAGE_ANCHOR, { value: true, enumerable: true });
+				return rebuiltMessage;
+			});
 		});
-	});
 	return { messages, thinkingLevel, model };
 }
 

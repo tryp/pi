@@ -176,6 +176,23 @@ describe("buildSessionContext", () => {
 			expect((ctx.messages[0] as any).summary).toContain("Second summary");
 		});
 
+		it("does not re-inject an earlier compaction summary kept before the latest cut", () => {
+			const entries: SessionEntry[] = [
+				msg("1", null, "user", "a"),
+				msg("2", "1", "assistant", "b"),
+				compaction("3", "2", "First summary", "1"),
+				msg("4", "3", "user", "c"),
+				msg("5", "4", "assistant", "d"),
+				compaction("6", "5", "Second summary", "1"),
+				msg("7", "6", "user", "e"),
+			];
+			const context = buildContextEntries(entries);
+			expect(context.map((entry) => entry.id)).toEqual(["6", "1", "2", "3", "4", "5", "7"]);
+			const ctx = buildSessionContext(entries);
+			expect(ctx.messages.filter((message) => message.role === "compactionSummary")).toHaveLength(1);
+			expect((ctx.messages[0] as any).summary).toContain("Second summary");
+		});
+
 		it("buildContextEntries returns compaction-aware entries including custom entries", () => {
 			const entries: SessionEntry[] = [
 				msg("1", null, "user", "first"),

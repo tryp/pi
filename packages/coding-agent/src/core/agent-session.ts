@@ -144,6 +144,13 @@ const PENDING_PROMPT_LEAK_RECHECK_MS = 5_000;
  * cannot re-arm the preflight, and a real turn of work still can.
  */
 const CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS = 10_000;
+/**
+ * A repeat cache-expiry compaction must also have at least this fraction of the
+ * last compacted context as new growth. On a 1M-window session a ~150k retained
+ * tail otherwise re-compacts after an idle gap for a 30k regrowth (~16-20%),
+ * paying a summary and an uncached prefix rewrite to shrink context modestly.
+ */
+const CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_FRACTION = 0.25;
 
 type PreSendCompactionMark = { length: number; lastMessage: AgentMessage | null; estimatedTokens: number };
 
@@ -162,14 +169,24 @@ export function preSendCompactionRepeat(
 	mark: PreSendCompactionMark | null,
 	messages: AgentMessage[],
 	estimatedTokens: number,
-): { prefixUnchanged: boolean; growthTokens: number } {
-	if (mark === null) return { prefixUnchanged: false, growthTokens: 0 };
-	const anchored =
-		mark.length > 0 && messages.length >= mark.length && messages[mark.length - 1] === mark.lastMessage;
-	if (!anchored) return { prefixUnchanged: false, growthTokens: 0 };
+): { prefixUnchanged: boolean; growthTokens: number; minGrowthTokens: number } {
+	if (mark === null) {
+		return {
+			prefixUnchanged: false,
+			growthTokens: 0,
+			minGrowthTokens: CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS,
+		};
+	}
+	const minGrowthTokens = Math.max(
+		CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS,
+		Math.ceil(mark.estimatedTokens * CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_FRACTION),
+	);
+	const anchored = mark.length > 0 && messages.length >= mark.length && messages[mark.length - 1] === mark.lastMessage;
+	if (!anchored) return { prefixUnchanged: false, growthTokens: 0, minGrowthTokens };
 	return {
 		prefixUnchanged: true,
 		growthTokens: Math.max(0, estimatedTokens - mark.estimatedTokens),
+		minGrowthTokens,
 	};
 }
 
@@ -1858,7 +1875,7 @@ export class AgentSession {
 			// One reason, not two: an exact-zero-growth case is unreachable because the
 			// estimate includes the system prompt, so a strict zero is estimate jitter
 			// rather than a distinguishable state.
-			if (repeat.prefixUnchanged && repeat.growthTokens < CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS) {
+			if (repeat.prefixUnchanged && repeat.growthTokens < repeat.minGrowthTokens) {
 				skippedReason = "below-growth-floor";
 			}
 		}
@@ -1907,7 +1924,7 @@ export class AgentSession {
 			savedTokens,
 			prefixUnchanged: repeat.prefixUnchanged,
 			growthTokensSinceCompaction: repeat.growthTokens,
-			minGrowthTokens: CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS,
+			minGrowthTokens: repeat.minGrowthTokens,
 			model: this.model?.id ?? null,
 			provider: this.model?.provider ?? null,
 		});
@@ -1919,7 +1936,7 @@ export class AgentSession {
 			this.model?.contextWindow ?? 0,
 			settings,
 		);
-		if (repeat.prefixUnchanged && repeat.growthTokens < CACHE_EXPIRY_PREFLIGHT_MIN_GROWTH_TOKENS) return undefined;
+		if (repeat.prefixUnchanged && repeat.growthTokens < repeat.minGrowthTokens) return undefined;
 		if (estimatedTokens < borderlineFraction * trigger) return undefined;
 
 		// `_runAutoCompaction` rewrites agent state from the new session context, so a
