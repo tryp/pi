@@ -68,6 +68,8 @@ export function getCacheMissLabel(miss: CacheMiss): string {
 					return "Cache miss (system prompt/tools unchanged; messages appended; wire comparison unavailable)";
 				case "comparison_truncated":
 					return "Cache miss (prefix identical in the compared window; remainder truncated)";
+				case "resumed_session_uncompared":
+					return "Cache miss on first request after session resume (no predecessor in this process)";
 				case "wire_only_uncomparable":
 					return "Cache miss (no canonical request body recorded for this provider; wire body only)";
 				case "telemetry_unavailable":

@@ -263,6 +263,13 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	const sessionManager = options.sessionManager ?? SessionManager.create(cwd, getDefaultSessionDir(cwd, agentDir));
 	const getCacheTelemetrySessionId = () =>
 		sessionManager.getSessionFile() ? sessionManager.getSessionId() : undefined;
+	const resumedSession =
+		options.sessionStartEvent?.reason === "resume" ||
+		options.sessionStartEvent?.reason === "fork" ||
+		options.sessionStartEvent?.reason === "reload" ||
+		sessionManager
+			.getEntries()
+			.some((entry) => entry.type === "message" || entry.type === "compaction" || entry.type === "branch_summary");
 	let cacheTelemetry: CacheTelemetryObserver | undefined;
 	let cacheMissAttributionTracker: CacheMissAttributionTracker | undefined;
 	let disposeCacheTelemetry: (() => Promise<void>) | undefined;
@@ -297,6 +304,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 						/* Cache miss attribution is diagnostic only and must not affect a session. */
 					}
 				},
+				{ resumedSession },
 			);
 			const recordCacheTelemetryHealth = createCacheTelemetryHealthRecorder(sessionManager);
 			disposeCacheTelemetry = async () => {

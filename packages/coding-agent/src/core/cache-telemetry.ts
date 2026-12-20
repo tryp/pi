@@ -17,6 +17,7 @@ export type CacheMissAttribution =
 	| { kind: "prefix_identical_provider_side" }
 	| { kind: "prefix_unchanged_client_side"; evidence: "operations" }
 	| { kind: "comparison_truncated" }
+	| { kind: "resumed_session_uncompared" }
 	| { kind: "wire_only_uncomparable"; provider?: string; model?: string }
 	| {
 			kind: "telemetry_unavailable";
@@ -232,6 +233,8 @@ export function classifyCacheMissComparison(
 	operations: readonly CacheOperationObservation[] = [],
 ): CacheMissAttribution {
 	if (request.previousWirePayloadSha256Match === true) return { kind: "prefix_identical_provider_side" };
+	if (request.comparisonUnavailableCause === "resumed_session_no_predecessor")
+		return { kind: "resumed_session_uncompared" };
 	if (
 		!request.prefixComparable ||
 		request.fingerprintStatus === "unavailable" ||
@@ -371,6 +374,7 @@ const COMPARISON_UNAVAILABLE_CAUSES = new Set([
 	"fingerprint_unavailable",
 	"no_predecessor",
 	"predecessor_not_recorded",
+	"resumed_session_no_predecessor",
 ]);
 const COMPARISON_BASES = new Set(["complete", "bounded_truncated"]);
 const INPUT_LENGTH_CHANGES = new Set(["grown", "same", "shrunk", "unknown"]);
@@ -947,10 +951,10 @@ function isProviderCacheMiss(
 	const usage = outcome.normalizedUsage;
 	if (outcome.outcome !== "success" || usage?.cacheRead !== 0 || (usage.input ?? 0) <= PROVIDER_CACHE_MISS_MIN_INPUT)
 		return false;
+	const hasCacheKey = request.cacheKeyPresent === true;
 	if (
 		request.phase !== "canonical_body" ||
-		request.cacheKeyPresent !== true ||
-		request.cacheIdentityMatch !== true ||
+		(hasCacheKey ? request.cacheIdentityMatch !== true : request.cacheIdentityMatch !== null) ||
 		request.prefixComparable !== true ||
 		request.fingerprintStatus !== "ok" ||
 		request.comparisonBasis !== "complete" ||
@@ -964,14 +968,17 @@ function isProviderCacheMiss(
 
 	// Inputs may append/grow, but every other comparable request dimension must be unchanged.
 	const changes = request.operationChanges;
+	const cacheIdentityStable = hasCacheKey
+		? changes?.cacheIdentity === "unchanged"
+		: changes?.cacheIdentity === "unknown";
 	if (
 		!changes ||
-		changes.cacheIdentity !== "unchanged" ||
-		changes.instructions !== "unchanged" ||
+		!cacheIdentityStable ||
+		(changes.instructions !== "unchanged" && changes.instructions !== "unknown") ||
 		changes.tools !== "unchanged" ||
 		changes.toolOrder !== "unchanged" ||
 		changes.model !== "unchanged" ||
-		changes.reasoning !== "unchanged" ||
+		(changes.reasoning !== "unchanged" && changes.reasoning !== "unknown") ||
 		changes.requestOptions !== "unchanged" ||
 		changes.inputCardinality !== "unchanged" ||
 		(changes.input !== "unchanged" && changes.input !== "changed") ||

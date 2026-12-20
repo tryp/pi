@@ -13,6 +13,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSession } from "../src/core/agent-session.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import type { CacheMissAttribution } from "../src/core/cache-telemetry.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "./utilities.ts";
@@ -112,6 +113,7 @@ describe("AgentSession wake/prompt preflight race", () => {
 		preflightCount: number,
 		cacheMissTokens = 0,
 		onPromptContext?: (isIdle: () => boolean) => void,
+		getCacheMissAttribution?: () => CacheMissAttribution | undefined,
 	) {
 		preflightGates = Array.from({ length: preflightCount }, () => deferred());
 		const model = getModel("anthropic", "claude-fable-5")!;
@@ -172,6 +174,7 @@ describe("AgentSession wake/prompt preflight race", () => {
 			cwd: tempDir,
 			modelRuntime,
 			resourceLoader: createTestResourceLoader({ extensionsResult }),
+			...(getCacheMissAttribution ? { getCacheMissAttribution } : {}),
 		});
 		return session;
 	}
@@ -420,6 +423,26 @@ describe("AgentSession wake/prompt preflight race", () => {
 			currentSession.dispose();
 			session = undefined;
 		}
+	});
+
+	it("core cache-miss diagnostics carry the session attribution the UI labels", async () => {
+		const attribution: CacheMissAttribution = { kind: "prefix_identical_provider_side" };
+		const currentSession = await createSession(0, 2_048, undefined, () => attribution);
+		firstProviderResponse.resolve();
+		await currentSession.prompt("first user message");
+		await currentSession.prompt("second user message");
+		const notices = currentSession.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === "pi.session_diagnostic")
+			.map((entry) => (entry.type === "custom" ? entry.data : undefined))
+			.filter(
+				(data): data is { kind: string; attribution?: CacheMissAttribution } =>
+					typeof data === "object" && data !== null && "kind" in data && data.kind === "cache_miss_notice",
+			);
+		expect(notices).toHaveLength(1);
+		expect(notices[0]?.attribution).toEqual(attribution);
+		currentSession.dispose();
+		session = undefined;
 	});
 
 	it("idle triggerTurn still starts a new run", async () => {

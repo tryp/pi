@@ -625,6 +625,103 @@ describe("cache telemetry v2 provider transport fixtures", () => {
 		assertTelemetryPrivacy(telemetry.records);
 	});
 
+	it("maps Chat Completions messages to input, cardinality, and system instructions", async () => {
+		const telemetry = createTelemetryCollector();
+		const observe = async (messages: unknown[]) => {
+			const payload = {
+				model: "gpt-6-luna",
+				messages,
+				tools: [{ type: "function", function: { name: "lookup" } }],
+				stream: true,
+			};
+			const ids = telemetry.observer.observeRequest({
+				provider: "openai",
+				model: "gpt-5.4",
+				phase: "canonical_body",
+				transport: "sse",
+				payload,
+				wirePayload: JSON.stringify(payload),
+			});
+			telemetry.observer.observeOutcome({ ...ids, outcome: "success" });
+			await telemetry.observer.flush();
+			return requestRecords(telemetry.records).at(-1);
+		};
+		const firstMessages = [
+			{ role: "system", content: `private ${privacySentinel}` },
+			{ role: "user", content: `first ${privacySentinel}` },
+		];
+		const first = await observe(firstMessages);
+		expect(first?.postHookInputCardinality).toBe("nonempty");
+		expect(first?.postHookInputCount).toBe(2);
+		const second = await observe([
+			...firstMessages,
+			{ role: "assistant", content: "answer" },
+			{ role: "user", content: "follow-up" },
+		]);
+		expect(second?.postHookInputCount).toBe(4);
+		expect(second?.operationChanges).toMatchObject({
+			instructions: "unchanged",
+			tools: "unchanged",
+			toolOrder: "unchanged",
+			requestOptions: "unchanged",
+			input: "changed",
+			inputCardinality: "unchanged",
+			inputCount: "grown",
+		});
+		const rewritten = await observe([
+			{ role: "system", content: `changed ${privacySentinel}` },
+			firstMessages[1],
+			{ role: "assistant", content: "answer" },
+			{ role: "user", content: "follow-up" },
+		]);
+		expect(rewritten?.operationChanges).toMatchObject({
+			instructions: "changed",
+			requestOptions: "unchanged",
+			input: "changed",
+			inputCount: "same",
+		});
+		const removedSystem = await observe([firstMessages[1], { role: "assistant", content: "answer" }]);
+		expect(removedSystem?.operationChanges?.instructions).toBe("changed");
+		assertTelemetryPrivacy(telemetry.records);
+	});
+
+	it("names a resumed-session first request distinctly from a new session", async () => {
+		const observe = async (resumedSession: boolean) => {
+			const records: CacheTelemetryRecord[] = [];
+			const observer = createCacheTelemetrySession(
+				(record: CacheTelemetryRecord) => {
+					records.push(record);
+				},
+				undefined,
+				undefined,
+				{ resumedSession },
+			);
+			const payload = { model: "gpt-6-luna", input: [{ role: "user", content: "hello" }] };
+			const observeBody = async () => {
+				const ids = observer.observeRequest({
+					provider: "openai-codex",
+					model: codexModel.id,
+					phase: "canonical_body",
+					transport: "sse",
+					payload,
+					wirePayload: JSON.stringify(payload),
+				});
+				observer.observeOutcome({ ...ids, outcome: "success" });
+				await observer.flush();
+				return requestRecords(records).at(-1);
+			};
+			const first = await observeBody();
+			const second = await observeBody();
+			return { first, second };
+		};
+
+		const resumed = await observe(true);
+		expect(resumed.first?.comparisonUnavailableCause).toBe("resumed_session_no_predecessor");
+		expect(resumed.second?.comparisonUnavailableCause).toBeUndefined();
+		const fresh = await observe(false);
+		expect(fresh.first?.comparisonUnavailableCause).toBe("no_predecessor");
+	});
+
 	it("names why a prefix comparison did not happen instead of reporting an ambiguous zero", async () => {
 		const telemetry = createTelemetryCollector();
 		const observe = async (messages: number, phase: "canonical_body" | "final_wire_body" = "canonical_body") => {
@@ -2024,6 +2121,59 @@ describe("cache telemetry wire payload fidelity", () => {
 		expect(wireRecord?.segments.length ?? 0).toBeGreaterThan(0);
 		return { off, on, records: telemetry.records };
 	}
+
+	it("openai-completions records prompt cache identity and unchanged message options across turns", async () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "pi-cache-telemetry-v2-completions-identity-"));
+		tempDirs.push(tempDir);
+		const telemetry = createTelemetryCollector();
+		const sessionId = "offline-completions-session";
+		const nextContext: Context = {
+			...context,
+			messages: [
+				...context.messages,
+				{
+					role: "assistant",
+					content: [{ type: "text", text: "ok" }],
+					api: "openai-completions",
+					provider: "openai",
+					model: completionsModel.id,
+					usage: {
+						input: 5,
+						output: 2,
+						cacheRead: 1,
+						cacheWrite: 0,
+						totalTokens: 8,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "stop",
+					timestamp: 2,
+				},
+				{ role: "user", content: "follow-up", timestamp: 3 },
+			],
+		};
+		for (const requestContext of [context, nextContext]) {
+			await consume(
+				streamCompletions(completionsModel, requestContext, {
+					apiKey: "offline-key",
+					sessionId,
+					cacheTelemetry: telemetry.observer,
+				}),
+			);
+		}
+		await telemetry.observer.flush();
+		const canonical = requestRecords(telemetry.records).filter((record) => record.phase === "canonical_body");
+		expect(canonical).toHaveLength(2);
+		expect(canonical[0]).toMatchObject({ cacheKeyPresent: true, cacheIdentityMatch: true });
+		expect(canonical[1]?.operationChanges).toMatchObject({
+			instructions: "unchanged",
+			model: "unchanged",
+			requestOptions: "unchanged",
+			input: "changed",
+			inputCardinality: "unchanged",
+			inputCount: "grown",
+		});
+		assertTelemetryPrivacy(telemetry.records);
+	});
 
 	it("openai-completions records the params object the SDK serializes and persists both phases together", async () => {
 		const { records } = await withAndWithout(async (observer) => {

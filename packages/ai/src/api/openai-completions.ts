@@ -374,6 +374,10 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 				maxRetries: 0,
 			};
+			const promptCacheKey = getCacheTelemetryDataProperty(params, "prompt_cache_key");
+			const cacheKeyPresent = promptCacheKey !== undefined;
+			const cacheIdentityMatch =
+				promptCacheKey === undefined || !cacheSessionId ? null : promptCacheKey === cacheSessionId;
 			telemetryIds = observeCacheRequestSafely(options?.cacheTelemetry, {
 				provider: model.provider,
 				model: model.id,
@@ -381,9 +385,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				transport: "sse",
 				payloadMode: "full",
 				cacheRetention,
-				cacheKeyPresent: getCacheTelemetryDataProperty(params, "prompt_cache_key") !== undefined,
+				cacheKeyPresent,
 				sessionHeaderPresent: Boolean(cacheSessionId),
-				cacheIdentityMatch: null,
+				cacheIdentityMatch,
 				payload: params,
 				wirePayload: serializeWirePayload(params),
 			});
@@ -400,9 +404,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						transport: "sse",
 						payloadMode: "full",
 						cacheRetention,
-						cacheKeyPresent: getCacheTelemetryDataProperty(params, "prompt_cache_key") !== undefined,
+						cacheKeyPresent,
 						sessionHeaderPresent: Boolean(cacheSessionId),
-						cacheIdentityMatch: null,
+						cacheIdentityMatch,
 						payload: params!,
 						wirePayload: serializeWirePayload(params),
 					});

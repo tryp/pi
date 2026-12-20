@@ -1,8 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { createCacheTelemetrySession, type CacheTelemetryRecord } from "../../ai/src/cache-telemetry.ts";
-import { CacheMissAttributionTracker, type CacheMissAttribution } from "../src/core/cache-telemetry.ts";
+import {
+	type CacheTelemetryRecord,
+	type CacheTelemetryRequestRecord,
+	createCacheTelemetrySession,
+} from "../../ai/src/cache-telemetry.ts";
 import type { CacheOperationObservation } from "../src/core/cache-operations.ts";
 import { getCacheMissLabel } from "../src/core/cache-stats.ts";
+import {
+	type CacheMissAttribution,
+	CacheMissAttributionTracker,
+	classifyCacheMissComparison,
+} from "../src/core/cache-telemetry.ts";
 
 const provider = "openai-codex";
 const model = "gpt-5.4";
@@ -113,5 +121,43 @@ describe("cache miss attribution request-record wiring", () => {
 	it("keeps the two-callback path on the operations-only verdict as a negative control", async () => {
 		const { attribution } = await runRequests(false);
 		expect(attribution).toEqual({ kind: "prefix_unchanged_client_side", evidence: "operations" });
+	});
+
+	it("labels a resumed-session first request instead of falling back to unknown", () => {
+		const request: CacheTelemetryRequestRecord = {
+			schemaVersion: 2,
+			kind: "cache_request",
+			requestId: "0123456789abcdef0123456789abcdef",
+			attemptId: "abcdef0123456789abcdef0123456789",
+			keyEpoch: "fedcba9876543210fedcba9876543210",
+			provider: "openai",
+			model: "gpt-5.4",
+			phase: "canonical_body",
+			transport: "sse",
+			payloadMode: "full",
+			cacheRetention: "unknown",
+			cacheKeyPresent: false,
+			sessionHeaderPresent: false,
+			cacheIdentityMatch: null,
+			fingerprintStatus: "ok",
+			segments: [],
+			prefixComparable: true,
+			previousCommonPrefixSegments: 0,
+			truncatedSegmentCount: 0,
+			comparisonUnavailableCause: "resumed_session_no_predecessor",
+		};
+		const attribution = classifyCacheMissComparison(request);
+		expect(attribution).toEqual({ kind: "resumed_session_uncompared" });
+		expect(
+			getCacheMissLabel({
+				missedTokens: 30_000,
+				missedCost: 0.004,
+				idleMs: 1_000,
+				modelChanged: false,
+				reason: "unexplained",
+				anchorEntryId: undefined,
+				attribution,
+			}),
+		).toBe("Cache miss on first request after session resume (no predecessor in this process)");
 	});
 });

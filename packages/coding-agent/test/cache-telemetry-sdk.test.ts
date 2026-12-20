@@ -354,6 +354,16 @@ it("tracks the current session ID through new-session and resume replacements", 
 				.map((record) => record.requestId),
 		);
 		expect(resumedRequestIds.size).toBeGreaterThan(0);
+		expect(
+			records.find(
+				(record) =>
+					record.sessionId === initialId &&
+					record.kind === "cache_request" &&
+					record.phase === "canonical_body" &&
+					typeof record.requestId === "string" &&
+					resumedRequestIds.has(record.requestId),
+			),
+		).toMatchObject({ comparisonUnavailableCause: "resumed_session_no_predecessor" });
 		for (const sessionId of [initialId, newId]) {
 			const sessionRecords = records.filter((record) => record.sessionId === sessionId);
 			expect(sessionRecords.some((record) => record.kind === "cache_request")).toBe(true);

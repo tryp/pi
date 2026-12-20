@@ -2,6 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import type { CacheMiss } from "../src/core/cache-stats.ts";
+import { getCacheMissLabel } from "../src/core/cache-stats.ts";
 import type { SessionEntry } from "../src/core/session-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
@@ -102,6 +103,67 @@ describe("InteractiveMode cache-miss notices", () => {
 		const rendered = stripAnsi(chatContainer.render(120).join("\n"));
 		expect(rendered).toContain("Cache miss after compaction: 51k tokens re-billed (~$0.18)");
 		expect(rendered).toContain("Context after compaction: 148k -> 51k tokens");
+	});
+
+	test("passes the session attribution into the live notice label", () => {
+		const previous: AssistantMessage = {
+			role: "assistant",
+			content: [],
+			api: "anthropic-messages",
+			provider: "test",
+			model: "model",
+			usage: {
+				input: 0,
+				output: 1,
+				cacheRead: 0,
+				cacheWrite: 100_000,
+				totalTokens: 100_000,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0.375, total: 0.375 },
+			},
+			stopReason: "stop",
+			timestamp: 0,
+		};
+		const current: AssistantMessage = {
+			...previous,
+			usage: {
+				...previous.usage,
+				input: 50_000,
+				cacheWrite: 0,
+				totalTokens: 50_000,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			timestamp: 10_000,
+		};
+		const entries = [
+			{ type: "message", id: "previous", parentId: null, timestamp: "", message: previous },
+		] as SessionEntry[];
+		const attribution = { kind: "prefix_identical_provider_side" } as const;
+		const chatContainer = new Container();
+		let captured: CacheMiss | undefined;
+		const fakeThis = {
+			settingsManager: { getShowCacheMissNotices: () => true },
+			sessionManager: { getEntries: () => entries, appendCustomEntry: vi.fn() },
+			session: {
+				modelRuntime: { getModel: () => ({ cost: { cacheRead: 0.3 } }) },
+				getCacheMissAttribution: () => attribution,
+			},
+			chatContainer,
+			renderedEntryComponents: new Map<string, Text>(),
+			addCacheMissNotice: (miss: CacheMiss) => {
+				captured = miss;
+				return "tail_fallback" as const;
+			},
+		};
+		const maybeShow = Reflect.get(InteractiveMode.prototype, "maybeShowCacheMissNotice") as (
+			this: typeof fakeThis,
+			message: AssistantMessage,
+		) => void;
+
+		initTheme("dark");
+		maybeShow.call(fakeThis, current);
+
+		expect(captured?.attribution).toEqual(attribution);
+		expect(getCacheMissLabel(captured!)).toBe("Cache miss (prefix identical: provider eviction or routing)");
 	});
 
 	test("renders the first cached request after a cold start separately from unexplained misses", () => {

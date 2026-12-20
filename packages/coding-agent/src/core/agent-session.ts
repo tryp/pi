@@ -1162,7 +1162,12 @@ export class AgentSession {
 						? this.sessionManager.getEntries()
 						: undefined;
 				const cacheMiss = cacheMissEntries
-					? detectCacheMiss(cacheMissEntries, event.message as AssistantMessage, this.modelRuntime)
+					? detectCacheMiss(
+							cacheMissEntries,
+							event.message as AssistantMessage,
+							this.modelRuntime,
+							this.getCacheMissAttribution?.(),
+						)
 					: undefined;
 				if (event.message.role === "assistant") this._recordedCacheMissMessages.add(event.message as AssistantMessage);
 				// Regular LLM message - persist as SessionMessageEntry

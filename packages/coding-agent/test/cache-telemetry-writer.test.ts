@@ -859,6 +859,44 @@ describe("cache miss attribution", () => {
 		});
 	});
 
+	it("writes provider_cache for a no-key completions request with complete unchanged options", async () => {
+		const requestId = "24242424242424242424242424242424";
+		const request = providerCacheRequest(requestId);
+		request.provider = "openai";
+		request.model = "gpt-5.4";
+		request.cacheKeyPresent = false;
+		request.cacheIdentityMatch = null;
+		request.operationChanges = {
+			...request.operationChanges!,
+			cacheIdentity: "unknown",
+			instructions: "unchanged",
+			reasoning: "unknown",
+			requestOptions: "unchanged",
+		};
+		const saved = await writeCacheMissRecords([
+			request,
+			providerCacheOperation(requestId, "messages", "append"),
+			providerCacheOperation(requestId, "system_prompt"),
+			providerCacheOperation(requestId, "tools"),
+			providerCacheOutcome(requestId, 11_800, 0),
+		]);
+		const outcome = saved.find((record) => record.kind === "cache_request_outcome");
+		expect(outcome).toMatchObject({ cacheMissVerdict: "provider_cache" });
+
+		const changedId = "25252525252525252525252525252525";
+		const changed = structuredClone(request);
+		changed.requestId = changedId;
+		changed.operationChanges = { ...changed.operationChanges!, instructions: "changed" };
+		const rejected = await writeCacheMissRecords([
+			changed,
+			providerCacheOperation(changedId, "messages", "append"),
+			providerCacheOperation(changedId, "system_prompt"),
+			providerCacheOperation(changedId, "tools"),
+			providerCacheOutcome(changedId, 11_800, 0),
+		]);
+		expect(rejected.find((record) => record.kind === "cache_request_outcome")).not.toHaveProperty("cacheMissVerdict");
+	});
+
 	it("does not label a request with a history rewrite as provider_cache", async () => {
 		const requestId = "22222222222222222222222222222222";
 		const saved = await writeCacheMissRecords([
@@ -1092,6 +1130,10 @@ describe("cache miss attribution", () => {
 		noPredecessor.prefixComparable = true;
 		noPredecessor.comparisonUnavailableCause = "no_predecessor";
 		expect(classifyCacheMissComparison(noPredecessor)).toEqual({ kind: "unknown" });
+		const resumed = mutableRequestRecord();
+		resumed.prefixComparable = true;
+		resumed.comparisonUnavailableCause = "resumed_session_no_predecessor";
+		expect(classifyCacheMissComparison(resumed)).toEqual({ kind: "resumed_session_uncompared" });
 	});
 
 	it("classifies head-tail comparisons without treating ordinary large appends as rewrites", () => {

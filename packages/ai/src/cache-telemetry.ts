@@ -25,7 +25,8 @@ export type CacheTelemetryComparisonUnavailableCause =
 	| "not_comparison_eligible"
 	| "fingerprint_unavailable"
 	| "no_predecessor"
-	| "predecessor_not_recorded";
+	| "predecessor_not_recorded"
+	| "resumed_session_no_predecessor";
 /**
  * How exact a recorded comparison is. A bounded fingerprint omits middle segments and retains
  * the head and tail; its common-prefix count covers only the head-first alignment.
@@ -553,10 +554,13 @@ function operationValues(payload: unknown): OperationValues {
 		if (typeof parsed !== "object" || parsed === null) return {};
 		const read = (key: string): { present: boolean; value: unknown } => getDataProperty(parsed, key);
 		const instructions = read("instructions");
+		const system = read("system");
 		const tools = read("tools");
 		const model = read("model");
 		const reasoning = read("reasoning");
-		const input = read("input");
+		const directInput = read("input");
+		const messages = read("messages");
+		const input = directInput.present ? directInput : messages;
 		const cacheIdentity = read("prompt_cache_key");
 		const inputCardinality: CacheTelemetryInputCardinality = !input.present
 			? "missing"
@@ -565,6 +569,24 @@ function operationValues(payload: unknown): OperationValues {
 					? "empty"
 					: "nonempty"
 				: "unknown";
+		const systemMessages: unknown[] = [];
+		if (messages.present && Array.isArray(messages.value)) {
+			for (let index = 0; index < messages.value.length; index++) {
+				const descriptor = Object.getOwnPropertyDescriptor(messages.value, String(index));
+				if (!descriptor || !("value" in descriptor)) return {};
+				const message = descriptor.value;
+				const role = getDataProperty(message, "role");
+				if (role.present && (role.value === "system" || role.value === "developer")) {
+					systemMessages.push(message);
+				}
+			}
+		}
+		const hasInstructions = instructions.present || system.present || systemMessages.length > 0;
+		const instructionsValue = instructions.present
+			? instructions.value
+			: system.present
+				? system.value
+				: systemMessages;
 		const excluded = new Set([
 			"instructions",
 			"system",
@@ -572,6 +594,7 @@ function operationValues(payload: unknown): OperationValues {
 			"model",
 			"reasoning",
 			"input",
+			"messages",
 			"prompt_cache_key",
 			"previous_response_id",
 		]);
@@ -592,7 +615,7 @@ function operationValues(payload: unknown): OperationValues {
 		const encode = (name: OperationName, present: boolean, value: unknown): void => {
 			if (present) result[name] = encodeBounded(value).text;
 		};
-		encode("instructions", instructions.present, instructions.value);
+		encode("instructions", hasInstructions, instructionsValue);
 		if (tools.present && Array.isArray(tools.value)) {
 			const sorted: string[] = [];
 			for (let index = 0; index < tools.value.length; index++) {
@@ -621,7 +644,9 @@ export function createCacheTelemetrySession(
 	) => void | boolean | Promise<void> | Promise<boolean | undefined>,
 	/** Called as each request record is built, before the response; the outcome batch is too late for attribution. */
 	onRequestRecord?: (record: CacheTelemetryRequestRecord) => void,
+	options: { resumedSession?: boolean } = {},
 ): CacheTelemetryObserver {
+	const resumedSession = options.resumedSession === true;
 	const keyEpoch = opaqueId();
 	let keyPromise: ReturnType<typeof globalThis.crypto.subtle.importKey> | undefined;
 	try {
@@ -661,6 +686,7 @@ export function createCacheTelemetrySession(
 			inputItemCount?: number;
 		}
 	>();
+	let observedComparableRequest = false;
 	const jobs: Promise<void>[] = [];
 	const acceptedAttempts = new Map<string, { requestId: string; phaseCount: number }>();
 	const pendingRequestRecords = new Map<string, CacheTelemetryRequestRecord[]>();
@@ -889,13 +915,12 @@ export function createCacheTelemetrySession(
 												)
 										: undefined;
 								const changed = (name: OperationName): CacheTelemetryChange => {
+									if (previous === undefined) return "unknown";
 									const current = hashes[name];
-									const prior = previous?.hashes[name];
-									return current === undefined || prior === undefined
-										? "unknown"
-										: current === prior
-											? "unchanged"
-											: "changed";
+									const prior = previous.hashes[name];
+									if (current === undefined && prior === undefined) return "unknown";
+									if (current === undefined || prior === undefined) return "changed";
+									return current === prior ? "unchanged" : "changed";
 								};
 								const identityChange: CacheTelemetryChange =
 									previous?.cacheIdentityHash === undefined || cacheIdentityHash === undefined
@@ -957,7 +982,9 @@ export function createCacheTelemetrySession(
 									// A zero here is not a broken prefix: nothing was available to compare against.
 									comparisonUnavailableCause = resetLanes.has(lane)
 										? "predecessor_not_recorded"
-										: "no_predecessor";
+										: resumedSession && !observedComparableRequest
+											? "resumed_session_no_predecessor"
+											: "no_predecessor";
 								} else {
 									previousWirePayloadSha256Match =
 										previous.wirePayloadSha256 !== undefined && wirePayloadSha256 !== undefined
@@ -1011,6 +1038,7 @@ export function createCacheTelemetrySession(
 									...(keptHead === undefined ? {} : { keptHead }),
 									...(keptTail === undefined ? {} : { keptTail }),
 								});
+								observedComparableRequest = true;
 								resetLanes.delete(lane);
 							}
 						} catch {
