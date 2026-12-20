@@ -603,10 +603,12 @@ it("runs full selected fixture graphs through the real SDK transform, conversion
 		created = await createOfflineCodexSession(agentDir, cwd, 390_000);
 		const { session } = created;
 		session.agent.transport = "sse";
+		// Earlier compaction entries kept before the latest cut are not
+		// re-injected into model context (buildSessionContext).
 		for (const [name, count] of [
 			["output-limit-error", 55],
-			["ordinary-error-328", 34],
-			["ordinary-error-335", 35],
+			["ordinary-error-328", 32],
+			["ordinary-error-335", 32],
 		] as const) {
 			session.agent.state.messages = fixtureMessages(name);
 			expect(session.agent.state.messages).toHaveLength(count);

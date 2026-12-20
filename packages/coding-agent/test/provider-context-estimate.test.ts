@@ -194,7 +194,12 @@ describe("usage-backed provider context estimate", () => {
 			const bounded = enforceRequestContextBudget(rebuilt, "", { contextWindow: 400_000 }, undefined, 0);
 			const completeProviderMessages = convertToLlm(rebuilt);
 
-			expect(rebuilt.length).toBe(fixture.selectedContextEntryIds.length);
+			const selectedCompactions = selectedEntries.filter((entry) => entry.type === "compaction").length;
+			// The latest compaction summary is injected once; earlier compaction
+			// entries kept before its cut remain transcript-only.
+			expect(selectedCompactions).toBeGreaterThan(0);
+			expect(rebuilt.filter((message) => message.role === "compactionSummary")).toHaveLength(1);
+			expect(rebuilt.length).toBe(fixture.selectedContextEntryIds.length - (selectedCompactions - 1));
 			for (const [index, message] of completeProviderMessages.entries()) {
 				if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 				for (const block of message.content) {
