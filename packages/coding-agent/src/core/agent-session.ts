@@ -55,15 +55,16 @@ import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
-import { CACHE_TTL_MS, detectCacheMiss, recordCacheMissDiagnostic } from "./cache-stats.ts";
 import {
 	buildHeadProbeContext,
+	type CacheProbeResult,
 	cacheProbeCapabilityFailure,
 	cacheProbeWorthwhile,
 	runCacheProbe,
-	type CacheProbeResult,
 } from "./cache-probe.ts";
+import { detectCacheMiss, recordCacheMissDiagnostic } from "./cache-stats.ts";
 import type { CacheMissAttribution } from "./cache-telemetry.ts";
+import { CacheTtlEstimator, observeCacheTtlFromMessage, resolveCacheTtlDecision } from "./cache-ttl.ts";
 import {
 	type CompactionPreparation,
 	type CompactionResult,
@@ -481,7 +482,9 @@ export class AgentSession {
 	private _pendingPromptLeakTimer: ReturnType<typeof setTimeout> | undefined;
 	private _pendingPromptLeakRecorded = false;
 	private _preflightParkDiagnosticRecorded = false;
-	private _wakeDeliveryCounts: Partial<Record<"nextTurn" | "streaming" | "settling" | "preflight_gap" | "idle", number>> = {};
+	private _wakeDeliveryCounts: Partial<
+		Record<"nextTurn" | "streaming" | "settling" | "preflight_gap" | "idle", number>
+	> = {};
 	private _recordedCacheMissMessages = new WeakSet<AssistantMessage>();
 	private _disposed = false;
 
@@ -516,6 +519,7 @@ export class AgentSession {
 	private _overflowRecoveryAttempted = false;
 	private _overflowRecoveryOutcome: "none" | "attempting" | "compacted" | "no-op" | "cancelled" | "failed" = "none";
 	private _cacheProbeAttempted = false;
+	private readonly _cacheTtlEstimator = new CacheTtlEstimator();
 	private readonly _cacheProbeUnsupportedProviders = new Set<string>();
 	private _cacheExpiryPreflightOutcome:
 		| "compacted"
@@ -819,11 +823,16 @@ export class AgentSession {
 	}
 
 	private _schedulePendingPromptLeakCheck(): void {
-		if (!this._userPromptPending || this._pendingPromptLeakTimer !== undefined || this._pendingPromptLeakRecorded) return;
+		if (!this._userPromptPending || this._pendingPromptLeakTimer !== undefined || this._pendingPromptLeakRecorded)
+			return;
 		const generation = this._userPromptPendingGeneration;
 		this._pendingPromptLeakTimer = setTimeout(() => {
 			this._pendingPromptLeakTimer = undefined;
-			if (!this._userPromptPending || generation !== this._userPromptPendingGeneration || this._pendingPromptLeakRecorded) {
+			if (
+				!this._userPromptPending ||
+				generation !== this._userPromptPendingGeneration ||
+				this._pendingPromptLeakRecorded
+			) {
 				return;
 			}
 			this._pendingPromptLeakRecorded = true;
@@ -1171,15 +1180,38 @@ export class AgentSession {
 					!this._recordedCacheMissMessages.has(event.message as AssistantMessage)
 						? this.sessionManager.getEntries()
 						: undefined;
+				const cacheMissAttribution = cacheMissEntries ? this.getCacheMissAttribution?.() : undefined;
+				const assistantForCache = event.message as AssistantMessage;
+				const assistantPromptTokens =
+					(cacheMissEntries ? assistantForCache.usage.input : 0) +
+					(cacheMissEntries ? assistantForCache.usage.cacheRead : 0) +
+					(cacheMissEntries ? assistantForCache.usage.cacheWrite : 0);
+				const cacheTtlDecision = cacheMissEntries
+					? resolveCacheTtlDecision(
+							this._cacheTtlEstimator,
+							{ provider: assistantForCache.provider, model: assistantForCache.model },
+							assistantPromptTokens > 0 ? assistantPromptTokens : undefined,
+						)
+					: undefined;
 				const cacheMiss = cacheMissEntries
 					? detectCacheMiss(
 							cacheMissEntries,
-							event.message as AssistantMessage,
+							assistantForCache,
 							this.modelRuntime,
-							this.getCacheMissAttribution?.(),
+							cacheMissAttribution,
+							cacheTtlDecision?.ttlMs,
 						)
 					: undefined;
-				if (event.message.role === "assistant") this._recordedCacheMissMessages.add(event.message as AssistantMessage);
+				if (cacheMissEntries) {
+					observeCacheTtlFromMessage(
+						this._cacheTtlEstimator,
+						cacheMissEntries,
+						assistantForCache,
+						cacheMissAttribution,
+					);
+				}
+				if (event.message.role === "assistant")
+					this._recordedCacheMissMessages.add(event.message as AssistantMessage);
 				// Regular LLM message - persist as SessionMessageEntry
 				this.sessionManager.appendMessage(event.message);
 				if (cacheMiss) {
@@ -1869,13 +1901,15 @@ export class AgentSession {
 			this.agent.state.systemPrompt,
 			this.agent.state.tools,
 		).tokens;
+		const cacheTtlDecision = resolveCacheTtlDecision(this._cacheTtlEstimator, this.model, estimatedTokens);
+		const cacheTtlMs = cacheTtlDecision.ttlMs;
 		const lastRequestTimestamp = this._lastCacheMissReferenceTimestamp();
 		const idleMs = lastRequestTimestamp === undefined ? null : Math.max(0, Date.now() - lastRequestTimestamp);
 		if (
 			settings.cacheExpiryProbe &&
 			cacheExpiryPreflight &&
 			idleMs !== null &&
-			idleMs >= CACHE_TTL_MS &&
+			idleMs >= cacheTtlMs &&
 			idleMs <= cacheExpiryProbeMaxIdleMs &&
 			estimatedTokens < cacheExpiryPreflightMinTokens &&
 			settings.enabled &&
@@ -1898,7 +1932,7 @@ export class AgentSession {
 			| null = null;
 		if (!cacheExpiryPreflight) skippedReason = "setting-disabled";
 		else if (idleMs === null) skippedReason = "no-prior-request";
-		else if (idleMs < CACHE_TTL_MS) skippedReason = "cache-live";
+		else if (idleMs < cacheTtlMs) skippedReason = "cache-live";
 		else if (estimatedTokens < cacheExpiryPreflightMinTokens) skippedReason = "below-min-tokens";
 		else if (!settings.enabled) skippedReason = "compaction-disabled";
 		else if (this.isCompacting) skippedReason = "compacting";
@@ -1946,14 +1980,20 @@ export class AgentSession {
 							messages: this.agent.state.messages as Context["messages"],
 							tools: this.agent.state.tools,
 						};
-						const trusted = (model as Model<any> & { cacheProbeHeadTrusted?: boolean }).cacheProbeHeadTrusted === true;
+						const trusted =
+							(model as Model<any> & { cacheProbeHeadTrusted?: boolean }).cacheProbeHeadTrusted === true;
 						let result: CacheProbeResult;
 						let headTokens: number | null = null;
 						let headOutcome: string | null = null;
 						let escalated = false;
 						let headUsage: number | null = null;
 						if (settings.cacheProbeHead) {
-							const head = buildHeadProbeContext(context.messages, context.systemPrompt ?? "", context.tools, 5_000);
+							const head = buildHeadProbeContext(
+								context.messages,
+								context.systemPrompt ?? "",
+								context.tools,
+								5_000,
+							);
 							if (head) {
 								headTokens = head.tokens;
 								const headResult = await this._probeCacheState(model, head.context);
@@ -1963,7 +2003,10 @@ export class AgentSession {
 									countProbe("probe_head_cold", `tokens=${head.tokens};cacheWrite=${headResult.tokens}`);
 									result = headResult;
 								} else if (headResult.kind === "warm" && trusted) {
-									countProbe("probe_head_warm_trusted", `tokens=${head.tokens};cacheRead=${headResult.tokens}`);
+									countProbe(
+										"probe_head_warm_trusted",
+										`tokens=${head.tokens};cacheRead=${headResult.tokens}`,
+									);
 									result = headResult;
 								} else if (headResult.kind === "warm" || headResult.kind === "inconclusive") {
 									escalated = true;
@@ -1995,8 +2038,12 @@ export class AgentSession {
 						if (result.kind === "warm") countProbe("probe_warm", `cacheRead=${result.tokens}`);
 						else if (result.kind === "cold") countProbe("probe_cold", `cacheWrite=${result.tokens}`);
 						else if (result.kind === "inconclusive") {
-							countProbe(result.reason === "tool-call-leak" ? "probe_tool_call_leak" : "probe_inconclusive", result.reason);
-							if (result.reason === "cache-usage-missing" || result.reason === "usage-block-missing") this._cacheProbeUnsupportedProviders.add(model.provider);
+							countProbe(
+								result.reason === "tool-call-leak" ? "probe_tool_call_leak" : "probe_inconclusive",
+								result.reason,
+							);
+							if (result.reason === "cache-usage-missing" || result.reason === "usage-block-missing")
+								this._cacheProbeUnsupportedProviders.add(model.provider);
 						} else if (result.kind === "unsupported") {
 							countProbe("probe_unsupported_provider", result.reason);
 							this._cacheProbeUnsupportedProviders.add(model.provider);
@@ -2025,7 +2072,7 @@ export class AgentSession {
 			}
 			const compacted = this.agent.state.messages;
 			if (fired && compacted !== messages) {
-					this._cacheProbeAttempted = false;
+				this._cacheProbeAttempted = false;
 				tokensAfter = estimateProviderContextTokens(
 					compacted,
 					this.agent.state.systemPrompt,
@@ -2043,7 +2090,12 @@ export class AgentSession {
 		this._appendDiagnostic({
 			kind: "cache_expiry_preflight",
 			idleMs,
-			ttlMs: CACHE_TTL_MS,
+			ttlMs: cacheTtlMs,
+			baseTtlMs: cacheTtlDecision.baseTtlMs,
+			ttlSource: cacheTtlDecision.source,
+			ttlExplorationMs: cacheTtlDecision.explorationMs,
+			ttlWarmSamples: cacheTtlDecision.warmSamples,
+			ttlColdSamples: cacheTtlDecision.coldSamples,
 			estimatedTokens,
 			minTokens: cacheExpiryPreflightMinTokens,
 			fired,
@@ -2790,7 +2842,7 @@ export class AgentSession {
 				wakeGeneration === undefined
 					? undefined
 					: (options.queueKey ??
-				  `agent-session-autonomous-wake-${wakeGeneration}-${this._nextAutonomousWakeQueueKey++}`);
+						`agent-session-autonomous-wake-${wakeGeneration}-${this._nextAutonomousWakeQueueKey++}`);
 			const queueKey = options.queueKey ?? autonomousQueueKey;
 			const queueAgent = getAgentQueueCompatibility(this.agent);
 			if (options.deliverAs === "followUp") {
@@ -5117,6 +5169,10 @@ export class AgentSession {
 			cost: usageTotals.cost,
 			contextUsage: this.getContextUsage(),
 		};
+	}
+
+	getCacheTtlMs(estimatedTokens?: number): number {
+		return resolveCacheTtlDecision(this._cacheTtlEstimator, this.model, estimatedTokens).ttlMs;
 	}
 
 	getContextUsage(): ContextUsage | undefined {

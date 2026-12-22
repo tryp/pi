@@ -15,6 +15,7 @@ import {
 } from "../src/core/agent-session.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { CACHE_TTL_MS } from "../src/core/cache-stats.ts";
+import { CacheTtlEstimator } from "../src/core/cache-ttl.ts";
 import {
 	estimateContextTokens,
 	estimateToolSchemaTokens,
@@ -105,6 +106,7 @@ function fakeSession(options: {
 	priorRequestTimestamp?: number | null;
 	alreadyCompacted?: boolean;
 	isCompacting?: boolean;
+	cacheTtlEstimator?: CacheTtlEstimator;
 }) {
 	const emitted: Array<Record<string, unknown>> = [];
 	const failedEvents: Array<Record<string, unknown>> = [];
@@ -164,6 +166,7 @@ function fakeSession(options: {
 		_appendDiagnostic: (data: Record<string, unknown>) => diagnostics.push(data),
 		_extensionRunner: { hasHandlers: () => options.hasExtensionCompactor ?? false },
 		_cacheExpiryPreflightOutcome: undefined as string | undefined,
+		_cacheTtlEstimator: options.cacheTtlEstimator,
 		_cacheProbeUnsupportedProviders: new Set<string>(),
 		_cacheProbeAttempted: false,
 		_probeCacheState: async () => {
@@ -400,6 +403,33 @@ describe("pre-send compaction gate", () => {
 			provider: "anthropic",
 		});
 		expect(preflight?.savedTokens).toBeGreaterThan(0);
+	});
+
+	it("uses the dynamic provider/model TTL and records its provenance in preflight diagnostics", async () => {
+		const messages = [userMessage("m".repeat(60_000 * 4))];
+		const calls: Array<[string, boolean]> = [];
+		const estimator = new CacheTtlEstimator();
+		estimator.recordWarm("anthropic", "claude-sonnet-4-6", 600_000);
+		const { session, diagnostics } = fakeSession({
+			messages,
+			cacheExpiryPreflight: true,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - 500_000,
+			cacheTtlEstimator: estimator,
+			compactionCalls: calls,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(calls).toEqual([]);
+		expect(diagnostics.find((entry) => entry.kind === "cache_expiry_preflight")).toMatchObject({
+			ttlMs: 600_000,
+			baseTtlMs: 600_000,
+			ttlSource: "warm",
+			ttlExplorationMs: 0,
+			ttlWarmSamples: 1,
+			ttlColdSamples: 0,
+			fired: false,
+			skippedReason: "cache-live",
+		});
 	});
 
 	it("probe-warm: suppresses cache-expiry compaction and does not alter history", async () => {
@@ -1079,6 +1109,51 @@ describe("pre-send gate end to end", () => {
 		} as Message);
 		return firstMessageId;
 	}
+
+	it("feeds assistant message_end observations into the dynamic cache TTL estimator", async () => {
+		const { session, modelRegistry, model } = await createRecoverySession({
+			beforeCompact: "compaction",
+			maxContextTokens: null,
+			cacheExpiryPreflight: true,
+			cacheExpiryPreflightMinTokens: 1,
+		});
+		try {
+			session.sessionManager.appendMessage({
+				role: "assistant",
+				content: [{ type: "text", text: "prior" }],
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				usage: { input: 1_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1_000 },
+				stopReason: "stop",
+				timestamp: 1_000,
+			} as Message);
+			expect(session.getCacheTtlMs(400_000)).toBe(CACHE_TTL_MS);
+			const warm = {
+				role: "assistant",
+				content: [{ type: "text", text: "warm" }],
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				usage: { input: 1_000, output: 0, cacheRead: 10_000, cacheWrite: 0, totalTokens: 11_000 },
+				stopReason: "stop",
+				timestamp: 601_000,
+			} as Message;
+			Object.defineProperty(session, "getCacheMissAttribution", {
+				configurable: true,
+				value: () => ({ kind: "prefix_unchanged_client_side", evidence: "operations" }),
+			});
+			await (session as unknown as { _handleAgentEvent(event: unknown): Promise<void> })._handleAgentEvent({
+				type: "message_end",
+				message: warm,
+			});
+			expect(session.getCacheTtlMs(400_000)).toBe(600_000);
+			expect(session.getCacheTtlMs(16_000)).toBeGreaterThan(600_000);
+		} finally {
+			session.dispose();
+			modelRegistry.unregisterProvider(model.provider);
+		}
+	});
 
 	it("declines cache-expiry without an extension summary and never calls the default summariser", async () => {
 		const { session, modelRegistry, model, failedEvents, compactionEndEvents } = await createRecoverySession({

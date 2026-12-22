@@ -16,7 +16,13 @@ type Entry = {
 };
 
 function createFooter(
-	options: { idleMs?: number; isIdle?: boolean; entries?: Entry[]; requestRender?: () => void } = {},
+	options: {
+		idleMs?: number;
+		isIdle?: boolean;
+		entries?: Entry[];
+		requestRender?: () => void;
+		cacheTtlMs?: number;
+	} = {},
 ) {
 	const entries = options.entries ?? [
 		{
@@ -37,6 +43,7 @@ function createFooter(
 			getCwd: () => "/tmp/project",
 		},
 		getContextUsage: () => ({ contextWindow: 200_000, percent: 12.3 }),
+		...(options.cacheTtlMs === undefined ? {} : { getCacheTtlMs: () => options.cacheTtlMs }),
 		modelRuntime: { isUsingSubscription: () => false },
 	} as unknown as AgentSession;
 	const footerData = {
@@ -81,6 +88,11 @@ describe("FooterComponent idle status", () => {
 	it("warns at the cache TTL, but not one second before it", () => {
 		expect(stats(createFooter({ idleMs: CACHE_TTL_MS - 1000 }))).not.toContain("cache expired");
 		expect(stats(createFooter({ idleMs: CACHE_TTL_MS }))).toContain("idle 5m · cache expired");
+	});
+
+	it("uses the session's dynamic cache TTL for the expired warning", () => {
+		expect(stats(createFooter({ idleMs: 9 * 60_000, cacheTtlMs: 10 * 60_000 }))).not.toContain("cache expired");
+		expect(stats(createFooter({ idleMs: 10 * 60_000, cacheTtlMs: 10 * 60_000 }))).toContain("cache expired");
 	});
 
 	it("hides the indicator while the session is active", () => {

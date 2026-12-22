@@ -281,6 +281,40 @@ describe("detectCacheMiss", () => {
 		expect(shouldShowCacheMissNotice({ ...miss, missedTokens: 20_000 })).toBe(true);
 	});
 
+	it("uses the supplied dynamic TTL for idle classification and records it", () => {
+		const missMessage = assistant({
+			cacheWrite: 110_000,
+			cost: { cacheWrite: 0.4125 },
+			timestamp: 150_000,
+		});
+		const idleMiss = detectCacheMiss([entry(turn1), entry(turn2)], missMessage, models, { kind: "unknown" }, 80_000);
+		expect(idleMiss?.reason).toBe("idle");
+		expect(idleMiss?.ttlMs).toBe(80_000);
+		const liveMiss = detectCacheMiss([entry(turn1), entry(turn2)], missMessage, models, { kind: "unknown" }, 120_000);
+		expect(liveMiss?.reason).toBe("unexplained");
+		expect(liveMiss?.ttlMs).toBe(120_000);
+	});
+
+	it("includes the effective TTL in the cache-miss diagnostic when provided", () => {
+		const appendCustomEntry = vi.fn();
+		recordCacheMissDiagnostic(
+			{ appendCustomEntry },
+			{
+				missedTokens: 30_000,
+				missedCost: 0.1,
+				idleMs: 90_000,
+				modelChanged: false,
+				reason: "idle",
+				anchorEntryId: "a",
+				ttlMs: 120_000,
+			},
+		);
+		expect(appendCustomEntry).toHaveBeenCalledWith(
+			"pi.session_diagnostic",
+			expect.objectContaining({ kind: "cache_miss_notice", ttlMs: 120_000 }),
+		);
+	});
+
 	it("writes exactly one bounded, content-free diagnostic per notice", () => {
 		const appendCustomEntry = vi.fn();
 		const miss = {

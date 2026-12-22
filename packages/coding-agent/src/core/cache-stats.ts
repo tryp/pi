@@ -1,12 +1,9 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { CacheMissAttribution } from "./cache-telemetry.ts";
+import { CACHE_TTL_MS } from "./cache-ttl.ts";
 import type { SessionEntry } from "./session-manager.ts";
 
-/**
- * Prompt-cache TTL: idle gaps longer than this are worth mentioning as the
- * likely cause of a miss. Anthropic's default cache TTL is 5 minutes.
- */
-export const CACHE_TTL_MS = 5 * 60 * 1000;
+export { CACHE_TTL_MS } from "./cache-ttl.ts";
 
 /** Per-turn misses at or below this are cache breakpoint granularity noise. */
 const NOISE_FLOOR_TOKENS = 1024;
@@ -33,6 +30,8 @@ export interface CacheMiss {
 	anchorEntryId: string | undefined;
 	/** Content-free explanation derived from the request telemetry, when available. */
 	attribution?: CacheMissAttribution;
+	/** Effective provider/model prompt-cache TTL used to classify this miss. */
+	ttlMs?: number;
 	/** Compaction context size before summarization and at the billed request. */
 	contextBeforeTokens?: number;
 	contextAfterTokens?: number;
@@ -161,6 +160,7 @@ export function recordCacheMissDiagnostic(
 		modelChanged: miss.modelChanged,
 		anchorEntryId: miss.anchorEntryId,
 		attribution: miss.attribution ?? { kind: "unknown" },
+		...(miss.ttlMs === undefined ? {} : { ttlMs: miss.ttlMs }),
 		...(anchorPlacement === undefined ? {} : { anchorPlacement }),
 		...(recordedBy === undefined ? {} : { recordedBy }),
 		...(miss.contextBeforeTokens === undefined ? {} : { contextBeforeTokens: miss.contextBeforeTokens }),
@@ -211,6 +211,7 @@ function detectMiss(
 	modelChangeEntryId?: string,
 	prevWasFirstOnModelKey = false,
 	attribution: CacheMissAttribution = { kind: "unknown" },
+	ttlMs: number = CACHE_TTL_MS,
 ): CacheMiss | undefined {
 	const usage = message.usage;
 	const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
@@ -244,9 +245,9 @@ function detectMiss(
 		? "compaction"
 		: modelChanged
 			? "model_switch"
-			: prevWasFirstOnModelKey && !prev.cacheActivity && idleMs < CACHE_TTL_MS
+			: prevWasFirstOnModelKey && !prev.cacheActivity && idleMs < ttlMs
 				? "warming"
-				: idleMs >= CACHE_TTL_MS
+				: idleMs >= ttlMs
 					? "idle"
 					: "unexplained";
 	return {
@@ -256,6 +257,7 @@ function detectMiss(
 		modelChanged,
 		reason,
 		...(reason === "unexplained" ? { attribution } : {}),
+		ttlMs,
 		anchorEntryId: compactionBoundary?.entryId ?? (reason === "model_switch" ? modelChangeEntryId : undefined),
 		...(compactionBoundary
 			? { contextBeforeTokens: compactionBoundary.tokensBefore, contextAfterTokens: promptTokens }
@@ -373,6 +375,7 @@ export function detectCacheMiss(
 	message: AssistantMessage,
 	models: ModelPriceSource,
 	attribution: CacheMissAttribution = { kind: "unknown" },
+	ttlMs: number = CACHE_TTL_MS,
 ): CacheMiss | undefined {
 	const previous = scan(entries, models);
 	return detectMiss(
@@ -383,5 +386,6 @@ export function detectCacheMiss(
 		previous.modelChangeEntryId,
 		previous.prev?.firstOnModelKey ?? false,
 		attribution,
+		ttlMs,
 	);
 }

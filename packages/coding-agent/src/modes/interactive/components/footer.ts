@@ -207,6 +207,7 @@ export class FooterComponent implements Component {
 		// Hidden while a run is active (the number would claim idleness that does
 		// not exist) and below one minute (no noise right after submitting).
 		const idleMs = lastActivityAt === undefined ? undefined : Math.max(0, Date.now() - lastActivityAt);
+		const cacheTtlMs = this.session.getCacheTtlMs?.(contextUsage?.tokens ?? undefined) ?? CACHE_TTL_MS;
 		let idlePart: string | undefined;
 		if (!this.session.isIdle || idleMs === undefined) {
 			this.clearIdleRefreshTimer();
@@ -215,7 +216,7 @@ export class FooterComponent implements Component {
 			if (idleMs >= 60_000) {
 				const idleText = `idle ${formatIdleDuration(idleMs)}`;
 				idlePart =
-					idleMs >= CACHE_TTL_MS ? theme.fg("warning", `${idleText} · cache expired`) : theme.fg("dim", idleText);
+					idleMs >= cacheTtlMs ? theme.fg("warning", `${idleText} · cache expired`) : theme.fg("dim", idleText);
 			}
 		}
 
