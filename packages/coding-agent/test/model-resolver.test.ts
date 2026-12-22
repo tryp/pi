@@ -930,15 +930,15 @@ describe("default model selection", () => {
 	test("ollama-cloud ids carry colons and still resolve verbatim", () => {
 		const available = builtinModels().getModels("ollama-cloud");
 
-		const exact = parseModelPattern("gpt-oss:120b", available);
+		const exact = parseModelPattern("gpt-oss:120b", [...available]);
 		expect(exact.model?.id).toBe("gpt-oss:120b");
 		expect(exact.thinkingLevel).toBeUndefined();
 
-		const canonical = parseModelPattern("ollama-cloud/gpt-oss:120b", available);
+		const canonical = parseModelPattern("ollama-cloud/gpt-oss:120b", [...available]);
 		expect(canonical.model?.id).toBe("gpt-oss:120b");
 
 		// A thinking suffix after the colon-bearing id is still read as a suffix.
-		const suffixed = parseModelPattern("gpt-oss:120b:high", available);
+		const suffixed = parseModelPattern("gpt-oss:120b:high", [...available]);
 		expect(suffixed.model?.id).toBe("gpt-oss:120b");
 		expect(suffixed.thinkingLevel).toBe("high");
 	});

@@ -140,7 +140,12 @@ it("fingerprints recorded message shapes containing usage, binary data, and Date
 
 it("fingerprints custom-prototype metadata by its own data properties", () => {
 	class ProviderMetadata {
-		constructor(public readonly providerId: string, public readonly date: Date) {}
+		readonly providerId: string;
+		readonly date: Date;
+		constructor(providerId: string, date: Date) {
+			this.providerId = providerId;
+			this.date = date;
+		}
 		label(): string {
 			return "provider metadata";
 		}

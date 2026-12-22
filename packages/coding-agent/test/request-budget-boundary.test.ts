@@ -8,7 +8,7 @@ import {
 // Reached by source path: the package's exports map blocks the deep dist import,
 // and testing against pi-ai's source keeps this suite honest about the chain.
 import { convertResponsesMessages } from "../../ai/src/api/openai-responses-shared.ts";
-import type { AgentMessage } from "../src/core/messages.ts";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
 /**
  * Regression suite for the root cause behind
@@ -48,6 +48,17 @@ const big = "lorem ipsum ".repeat(4000);
 const call = (id: string): AgentMessage => ({
 	role: "assistant",
 	content: [{ type: "toolCall", id, name: "bash", arguments: {} }],
+	api: "openai-completions",
+	provider: "openai",
+	model: "gpt-4o",
+	usage: {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	},
 	stopReason: "toolUse",
 	timestamp: 1,
 });
