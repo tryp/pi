@@ -139,7 +139,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 	});
 
 	it("does not add a thoughtSignature for non-Gemini-3 models", () => {
-		const model = makeGemini3Model("google-generative-ai", "google", "gemini-3.5-flash");
+		const model = makeGemini3Model("google-generative-ai", "google", "gemini-2.5-flash");
 		const contents = convertMessages(model, makeContext({ ...model, id: "other-model" }));
 		const modelTurn = contents.find((c) => c.role === "model");
 		const functionCallParts = modelTurn?.parts?.filter((part) => part.functionCall !== undefined) ?? [];
@@ -157,9 +157,9 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 
 describe("requiresToolCallId", () => {
 	it.each([
-		[false, "gemini-3.5-flash"],
+		[false, "gemini-2.5-flash"],
 		[true, "gemini-3.6-flash"],
-		[true, "claude-sonnet-4-6"],
+		[true, "claude-sonnet-4-5"],
 		[true, "gpt-oss-120b"],
 	] as const)("returns %s for %s", (expected, modelId) => {
 		expect(requiresToolCallId(modelId)).toBe(expected);

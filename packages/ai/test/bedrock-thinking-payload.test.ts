@@ -104,7 +104,7 @@ describe("Bedrock thinking payload", () => {
 	});
 
 	it("uses adaptive thinking for Claude Opus 5 when reasoning is enabled", async () => {
-		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-4-8");
+		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-5");
 
 		const payload = await capturePayload(model);
 
@@ -114,7 +114,7 @@ describe("Bedrock thinking payload", () => {
 	});
 
 	it("maps xhigh reasoning to effort=xhigh for Claude Opus 5", async () => {
-		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-4-8");
+		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-5");
 
 		const payload = await capturePayload(model, { reasoning: "xhigh" });
 
@@ -133,10 +133,10 @@ describe("Bedrock thinking payload", () => {
 	});
 
 	it("omits display for GovCloud model ids on non-adaptive Claude thinking", async () => {
-		const baseModel = getModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-6");
+		const baseModel = getModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
 		const model: Model<"bedrock-converse-stream"> = {
 			...baseModel,
-			id: "us-gov.anthropic.claude-sonnet-4-6-20250929-v1:0",
+			id: "us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0",
 			name: "Claude Sonnet 4.5 (GovCloud)",
 		};
 
@@ -248,7 +248,7 @@ describe("Application inference profile support", () => {
 	});
 
 	it("falls back to fixed-budget thinking for non-adaptive Claude via model.name", async () => {
-		const baseModel = getModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-6");
+		const baseModel = getModel("amazon-bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
 		const model: Model<"bedrock-converse-stream"> = {
 			...baseModel,
 			id: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/my-profile",

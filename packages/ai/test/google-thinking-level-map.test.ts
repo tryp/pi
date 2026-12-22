@@ -147,7 +147,7 @@ describe("Google thinking level maps", () => {
 	});
 
 	it("uses mapped Google Generative AI levels for token budgets", async () => {
-		const payload = await captureGooglePayload(googleModel("gemini-3.5-flash", { xhigh: "high" }), "xhigh", {
+		const payload = await captureGooglePayload(googleModel("gemini-2.5-flash", { xhigh: "high" }), "xhigh", {
 			high: 1234,
 		});
 
@@ -161,7 +161,7 @@ describe("Google thinking level maps", () => {
 	});
 
 	it("uses mapped Google Vertex levels for token budgets", async () => {
-		const payload = await captureVertexPayload(vertexModel("gemini-3.5-flash", { max: "high" }), "max", {
+		const payload = await captureVertexPayload(vertexModel("gemini-2.5-flash", { max: "high" }), "max", {
 			high: 4321,
 		});
 
