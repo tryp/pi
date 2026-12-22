@@ -668,6 +668,7 @@ describe("SettingsManager", () => {
 			expect(settings.triggerFraction).toBe(DEFAULT_COMPACTION_SETTINGS.triggerFraction);
 			expect(settings.borderlineFraction).toBe(DEFAULT_COMPACTION_SETTINGS.borderlineFraction);
 			expect(settings.cacheExpiryPreflight).toBe(true);
+			expect(settings.cacheExpiryProbe).toBe(false);
 			expect(settings.cacheExpiryPreflightMinTokens).toBe(60_000);
 		});
 

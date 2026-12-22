@@ -59,6 +59,7 @@ export interface CompactionSettings {
 	 * and core's LLM summarizer is unreachable from this path. Set false to disable.
 	 */
 	cacheExpiryPreflight?: boolean;
+	cacheExpiryProbe?: boolean;
 	/** Minimum estimated context tokens for the preflight. Default: 60,000. */
 	cacheExpiryPreflightMinTokens?: number;
 	triggerFractions?: Record<string, number>; // provider/model-id overrides
@@ -934,6 +935,7 @@ export class SettingsManager {
 		triggerFraction: number;
 		borderlineFraction: number;
 		cacheExpiryPreflight: boolean;
+		cacheExpiryProbe: boolean;
 		cacheExpiryPreflightMinTokens: number;
 		triggerFractions: Record<string, number>;
 	} {
@@ -1003,6 +1005,7 @@ export class SettingsManager {
 			triggerFraction,
 			borderlineFraction,
 			cacheExpiryPreflight: this.readCacheExpiryPreflightSetting(raw?.cacheExpiryPreflight),
+			cacheExpiryProbe: raw?.cacheExpiryProbe === true,
 			cacheExpiryPreflightMinTokens: this.readCacheExpiryPreflightMinTokens(raw?.cacheExpiryPreflightMinTokens),
 			triggerFractions,
 		};

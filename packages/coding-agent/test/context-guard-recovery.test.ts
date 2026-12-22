@@ -69,6 +69,7 @@ type SessionInternals = {
 	_transportAbortRetryAllowed(): boolean;
 	_transportAbortRetryHasCompactionBudget(): boolean;
 	compactBeforeSubmit(): Promise<AgentMessage[] | undefined>;
+	_probeCacheState(model: unknown): Promise<{ kind: string; reason?: string; tokens?: number }>;
 	_resolveCompactionTrigger(
 		settings: ReturnType<SettingsManager["getCompactionSettings"]>,
 	): ReturnType<typeof resolveCompactionTrigger>;
@@ -92,7 +93,11 @@ function fakeSession(options: {
 	overflowRecoveryAttempted?: boolean;
 	tools?: readonly unknown[];
 	cacheExpiryPreflight?: boolean;
+	cacheExpiryProbe?: boolean;
 	cacheExpiryPreflightMinTokens?: number;
+	probeResult?: { kind: "warm" | "cold" | "inconclusive" | "error" | "unsupported"; reason?: string; tokens?: number };
+	probeCalls?: number[];
+	cacheReadRate?: number;
 	hasExtensionCompactor?: boolean;
 	priorRequestTimestamp?: number | null;
 	alreadyCompacted?: boolean;
@@ -129,7 +134,7 @@ function fakeSession(options: {
 					},
 				] as unknown as SessionEntry[]);
 	const session = {
-		model: { provider: "anthropic", id: "claude-sonnet-4-6", contextWindow: 200_000 },
+		model: { provider: "anthropic", api: "anthropic-messages", id: "claude-sonnet-4-6", contextWindow: 200_000, cost: { input: 3, cacheRead: options.cacheReadRate ?? 0.3, cacheWrite: 3, output: 15 } },
 		isCompacting: options.isCompacting ?? false,
 		agent: { state: { messages: options.messages, tools: options.tools ?? [], systemPrompt: "system" } },
 		sessionManager: { getBranch: () => priorRequest },
@@ -137,6 +142,7 @@ function fakeSession(options: {
 		settingsManager: {
 			getCompactionSettings: () => ({
 				enabled: options.enabled ?? true,
+				cacheExpiryProbe: options.cacheExpiryProbe ?? false,
 				maxContextTokens: options.maxContextTokens,
 				reserveTokens: 16_384,
 				keepRecentTokens: 1,
@@ -147,6 +153,12 @@ function fakeSession(options: {
 		_appendDiagnostic: (data: Record<string, unknown>) => diagnostics.push(data),
 		_extensionRunner: { hasHandlers: () => options.hasExtensionCompactor ?? false },
 		_cacheExpiryPreflightOutcome: undefined as string | undefined,
+		_cacheProbeUnsupportedProviders: new Set<string>(),
+		_cacheProbeAttempted: false,
+		_probeCacheState: async () => {
+			options.probeCalls?.push(1);
+			return options.probeResult ?? { kind: "error", reason: "not stubbed" };
+		},
 		_emit: (event: Record<string, unknown>) => {
 			emitted.push(event);
 		},
@@ -357,8 +369,8 @@ describe("pre-send compaction gate", () => {
 
 		expect(calls).toEqual([["cache-expiry", false]]);
 		expect(compacted).toEqual([userMessage("compacted")]);
-		expect(diagnostics).toHaveLength(1);
-		expect(diagnostics[0]).toMatchObject({
+		const preflight = diagnostics.find((entry) => entry.kind === "cache_expiry_preflight");
+		expect(preflight).toMatchObject({
 			kind: "cache_expiry_preflight",
 			idleMs: expect.any(Number),
 			ttlMs: CACHE_TTL_MS,
@@ -370,7 +382,123 @@ describe("pre-send compaction gate", () => {
 			model: "claude-sonnet-4-6",
 			provider: "anthropic",
 		});
-		expect(diagnostics[0].savedTokens).toBeGreaterThan(0);
+		expect(preflight?.savedTokens).toBeGreaterThan(0);
+	});
+
+	it("probe-warm: suppresses cache-expiry compaction and does not alter history", async () => {
+		const messages = [userMessage("m".repeat(60_000 * 4))];
+		const calls: Array<[string, boolean]> = [];
+		const probeCalls: number[] = [];
+		const { session, diagnostics } = fakeSession({
+			messages,
+			cacheExpiryProbe: true,
+			probeResult: { kind: "warm", tokens: 60_000 },
+			probeCalls,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+			compactionCalls: calls,
+		});
+
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+
+		expect(probeCalls).toHaveLength(1);
+		expect(calls).toEqual([]);
+		expect(session.agent.state.messages).toBe(messages);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ kind: "cache_expiry_preflight", fired: false, skippedReason: "probe-warm" }));
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(probeCalls).toHaveLength(1);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_skipped_backoff" }));
+	});
+
+	it("probe-cold: records a warmed cache and continues to compaction", async () => {
+		const messages = [userMessage("m".repeat(60_000 * 4))];
+		const calls: Array<[string, boolean]> = [];
+		const { session, diagnostics } = fakeSession({
+			messages,
+			cacheExpiryProbe: true,
+			probeResult: { kind: "cold", tokens: 60_000 },
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+			compactionCalls: calls,
+		});
+
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+
+		expect(calls).toEqual([["cache-expiry", false]]);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ kind: "cache_expiry_preflight", probeWarmedCache: true }));
+	});
+
+	it("probe-inconclusive: falls back to existing compaction and marks provider unsupported", async () => {
+		const calls: Array<[string, boolean]> = [];
+		const { session, diagnostics } = fakeSession({
+			messages: [userMessage("m".repeat(60_000 * 4))],
+			cacheExpiryProbe: true,
+			probeResult: { kind: "inconclusive", reason: "cache-usage-missing" },
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+			compactionCalls: calls,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(calls).toEqual([["cache-expiry", false]]);
+		expect(session._cacheProbeUnsupportedProviders.has("anthropic")).toBe(true);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_inconclusive" }));
+	});
+
+	it("probe-error: falls back to existing compaction and records the error", async () => {
+		const calls: Array<[string, boolean]> = [];
+		const { session, diagnostics } = fakeSession({
+			messages: [userMessage("m".repeat(60_000 * 4))],
+			cacheExpiryProbe: true,
+			probeResult: { kind: "error", reason: "offline" },
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+			compactionCalls: calls,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(calls).toEqual([["cache-expiry", false]]);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_error", detail: "offline" }));
+	});
+
+	it("probe-small: skips below the configured prefix size without calling the provider", async () => {
+		const probeCalls: number[] = [];
+		const { session, diagnostics } = fakeSession({
+			messages: [userMessage("small context")],
+			cacheExpiryProbe: true,
+			cacheExpiryPreflightMinTokens: 60_000,
+			probeCalls,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(probeCalls).toHaveLength(0);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_skipped_small" }));
+	});
+
+	it("probe-cost: skips when the probe read costs at least the compaction cost", async () => {
+		const probeCalls: number[] = [];
+		const { session, diagnostics } = fakeSession({
+			messages: [userMessage("m".repeat(60_000 * 4))],
+			cacheExpiryProbe: true,
+			cacheReadRate: 3,
+			probeCalls,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(probeCalls).toHaveLength(0);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_skipped_cost" }));
+	});
+
+	it("probe-disabled: never calls the provider", async () => {
+		const probeCalls: number[] = [];
+		const { session } = fakeSession({
+			messages: [userMessage("m".repeat(60_000 * 4))],
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+			probeCalls,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(probeCalls).toHaveLength(0);
 	});
 
 	it("does not re-arm the cache-expiry preflight for a delivered message above the size floor", async () => {
@@ -506,7 +634,7 @@ describe("pre-send compaction gate", () => {
 		expect(calls).toEqual([]);
 		expect(emitted).toEqual([]);
 		expect(failedEvents).toEqual([]);
-		expect(diagnostics[0]).toMatchObject({
+		expect(diagnostics.find((entry) => entry.kind === "cache_expiry_preflight")).toMatchObject({
 			kind: "cache_expiry_preflight",
 			fired: false,
 			skippedReason: "no-extension-compactor",
@@ -544,7 +672,7 @@ describe("pre-send compaction gate", () => {
 			["threshold", false],
 		]);
 		expect(compacted).toEqual([userMessage("threshold compacted")]);
-		expect(diagnostics[0]).toMatchObject({
+		expect(diagnostics.find((entry) => entry.kind === "cache_expiry_preflight")).toMatchObject({
 			fired: false,
 			skippedReason: "no-extension-compactor",
 			tokensAfter: null,

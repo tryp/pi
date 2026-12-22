@@ -149,6 +149,8 @@ export interface CompactionSettings {
 	 * path. Set false to disable.
 	 */
 	cacheExpiryPreflight?: boolean;
+	/** Probe cache state before cache-expiry compaction. Default: false. */
+	cacheExpiryProbe?: boolean;
 	/** Minimum estimated context tokens for the preflight. Default: 60,000. */
 	cacheExpiryPreflightMinTokens?: number;
 	triggerFractions?: Record<string, number>;
@@ -163,6 +165,7 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
 	triggerFraction: 0.88,
 	borderlineFraction: 0.9,
 	cacheExpiryPreflight: true,
+	cacheExpiryProbe: false,
 	cacheExpiryPreflightMinTokens: 60_000,
 	triggerFractions: {},
 };

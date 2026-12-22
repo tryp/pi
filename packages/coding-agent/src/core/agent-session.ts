@@ -24,7 +24,7 @@ import type {
 	PrepareNextTurnContext,
 	ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
-import type { CacheTelemetryObserver, Model } from "@earendil-works/pi-ai";
+import type { CacheTelemetryObserver, Context, Model } from "@earendil-works/pi-ai";
 import { contentText } from "@earendil-works/pi-ai";
 import type {
 	AssistantMessage,
@@ -37,6 +37,7 @@ import type {
 import {
 	clampThinkingLevel,
 	cleanupSessionResources,
+	completeSimple,
 	getSupportedThinkingLevels,
 	isContextOverflow,
 	isRecoverableLength,
@@ -55,6 +56,12 @@ import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { CACHE_TTL_MS, detectCacheMiss, recordCacheMissDiagnostic } from "./cache-stats.ts";
+import {
+	cacheProbeCapabilityFailure,
+	cacheProbeWorthwhile,
+	runCacheProbe,
+	type CacheProbeResult,
+} from "./cache-probe.ts";
 import type { CacheMissAttribution } from "./cache-telemetry.ts";
 import {
 	type CompactionPreparation,
@@ -507,6 +514,8 @@ export class AgentSession {
 	private _autoCompactionAbortController: AbortController | undefined = undefined;
 	private _overflowRecoveryAttempted = false;
 	private _overflowRecoveryOutcome: "none" | "attempting" | "compacted" | "no-op" | "cancelled" | "failed" = "none";
+	private _cacheProbeAttempted = false;
+	private readonly _cacheProbeUnsupportedProviders = new Set<string>();
 	private _cacheExpiryPreflightOutcome:
 		| "compacted"
 		| "declined-no-extension-compactor"
@@ -1858,12 +1867,25 @@ export class AgentSession {
 		).tokens;
 		const lastRequestTimestamp = this._lastCacheMissReferenceTimestamp();
 		const idleMs = lastRequestTimestamp === undefined ? null : Math.max(0, Date.now() - lastRequestTimestamp);
+		if (
+			settings.cacheExpiryProbe &&
+			cacheExpiryPreflight &&
+			idleMs !== null &&
+			idleMs >= CACHE_TTL_MS &&
+			estimatedTokens < cacheExpiryPreflightMinTokens &&
+			settings.enabled &&
+			!this.isCompacting &&
+			this._extensionRunner.hasHandlers("session_before_compact")
+		) {
+			this._appendDiagnostic({ kind: "cache_probe_counter", counter: "probe_skipped_small", detail: null });
+		}
 
 		let skippedReason:
 			| "setting-disabled"
 			| "no-prior-request"
 			| "cache-live"
 			| "below-min-tokens"
+			| "probe-warm"
 			| "compaction-disabled"
 			| "compacting"
 			| "below-growth-floor"
@@ -1887,6 +1909,54 @@ export class AgentSession {
 		if (skippedReason === null && !this._extensionRunner.hasHandlers("session_before_compact")) {
 			skippedReason = "no-extension-compactor";
 		}
+
+		let probeResult: string | null = null;
+		if (skippedReason === null) {
+			const countProbe = (counter: string, detail?: string) =>
+				this._appendDiagnostic({ kind: "cache_probe_counter", counter, detail: detail ?? null });
+			const model = this.model;
+			if (!settings.cacheExpiryProbe) {
+				countProbe("probe_skipped_disabled");
+			} else if (this._cacheProbeAttempted) {
+				countProbe("probe_skipped_backoff");
+			} else if (!model || estimatedTokens < cacheExpiryPreflightMinTokens) {
+				countProbe("probe_skipped_small");
+			} else {
+				const unsupportedReason = cacheProbeCapabilityFailure(model);
+				const worthProbing = cacheProbeWorthwhile(model, estimatedTokens);
+				if (unsupportedReason) {
+					countProbe("probe_unsupported_provider", unsupportedReason);
+					this._cacheProbeUnsupportedProviders.add(model.provider);
+				} else if (this._cacheProbeUnsupportedProviders.has(model.provider)) {
+					countProbe("probe_unsupported_provider", "provider previously returned no cache usage");
+				} else if (!worthProbing) {
+					countProbe("probe_skipped_cost");
+				} else {
+					this._cacheProbeAttempted = true;
+					try {
+						const result = await this._probeCacheState(model);
+						probeResult = result.kind;
+						if (result.kind === "warm") countProbe("probe_warm", `cacheRead=${result.tokens}`);
+						else if (result.kind === "cold") countProbe("probe_cold", `cacheWrite=${result.tokens}`);
+						else if (result.kind === "inconclusive") {
+							countProbe(result.reason === "tool-call-leak" ? "probe_tool_call_leak" : "probe_inconclusive", result.reason);
+							if (result.reason === "cache-usage-missing" || result.reason === "usage-block-missing") {
+								this._cacheProbeUnsupportedProviders.add(model.provider);
+							}
+						}
+						else if (result.kind === "unsupported") {
+							countProbe("probe_unsupported_provider", result.reason);
+							this._cacheProbeUnsupportedProviders.add(model.provider);
+						}
+						else countProbe("probe_error", result.reason);
+					} catch (error) {
+						probeResult = "error";
+						countProbe("probe_error", error instanceof Error ? error.message : String(error));
+					}
+				}
+			}
+		}
+		if (probeResult === "warm") skippedReason = "probe-warm";
 
 		let fired = false;
 		let tokensAfter: number | null = null;
@@ -1932,6 +2002,7 @@ export class AgentSession {
 			minGrowthTokens: repeat.minGrowthTokens,
 			model: this.model?.id ?? null,
 			provider: this.model?.provider ?? null,
+			probeWarmedCache: probeResult === "cold",
 		});
 
 		if (fired && tokensAfter !== null) return this.agent.state.messages;
@@ -1962,6 +2033,16 @@ export class AgentSession {
 			).tokens,
 		};
 		return compacted;
+	}
+
+	private async _probeCacheState(model: Model<any>): Promise<CacheProbeResult> {
+		const auth = await this._getRequiredRequestAuth(model);
+		const context: Context = {
+			systemPrompt: this.agent.state.systemPrompt,
+			messages: this.agent.state.messages as Context["messages"],
+			tools: this.agent.state.tools,
+		};
+		return runCacheProbe(auth.model, context, auth, completeSimple);
 	}
 
 	/**
