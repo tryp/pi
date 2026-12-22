@@ -37,3 +37,33 @@ If any tool call leaks despite `toolChoice: "none"`, the response is discarded, 
 The request-local context is cloned and does not enter session history, execute tools, or contribute to turn usage. Warm skips compaction with `skippedReason: "probe-warm"`; cold proceeds with existing behavior and records that the probe warmed the cache. Inconclusive, error, and unsupported results fall back to existing preflight behavior.
 
 Counters are persisted as `cache_probe_counter` diagnostics: `probe_warm`, `probe_cold`, `probe_inconclusive`, `probe_tool_call_leak`, `probe_unsupported_provider`, `probe_error`, `probe_skipped_disabled`, `probe_skipped_small`, `probe_skipped_cost`, `probe_skipped_backoff`, and `probe_skipped_outside_band`.
+
+## Head probe (opt-in, `cacheProbeHead`)
+
+A full-prefix probe pays one cache read of the whole context. The head probe pays one cache read of
+the conversation's first few thousand tokens instead, because cache matching is prefix-exact: pi
+marks breakpoints on the system prompt, the last tool and the last conversation message
+(`packages/ai/src/api/openai-completions.ts:1213-1216`), so truncating at a message boundary keeps
+the system and tool breakpoints byte-identical to the real request and still reads the same entries.
+
+| Probe | Prefix read | Cost at ~830k context, `cacheRead` $0.30/M |
+| --- | --- | --- |
+| Full prefix | 830k tokens | ~$0.25 |
+| Head | 5k tokens | ~$0.0015 |
+
+The information is deliberately asymmetric, and the gate is built around it:
+
+| Head result | Meaning | Action |
+| --- | --- | --- |
+| cold | The earliest cached block is gone; entries in one prompt age and refresh together for the providers we use | Trust it: record `probe_head_cold`, compact, do **not** pay for the full probe |
+| warm | **Not proof** the deep prefix survived: a tail-only or per-block provider can report head-warm while the large prefix is cold | Escalate to the full probe (`probe_head_escalated`) unless the model carries an earned `cacheProbeHeadTrusted` flag |
+| inconclusive / leak / error | No usable answer | Escalate when inconclusive; otherwise fall back to existing behaviour |
+
+A warm head never authorises skipping compaction on its own. `cacheProbeHeadTrusted` exists so a
+provider can earn that trust by measurement, and **no provider has earned it**: the flag is
+absent everywhere, so head-warm always escalates today.
+
+A head cannot be built when the conversation is a single message, when its prefix is below
+`MIN_HEAD_PROBE_TOKENS` (2,048), or when the first message alone already exceeds the 5k budget; all
+three fall back to the full probe with `probe_head_failed`. That fallback is why the feature is safe
+to leave enabled for a long first turn.

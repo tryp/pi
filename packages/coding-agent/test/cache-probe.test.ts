@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
-import { cacheProbeCapabilityFailure, runCacheProbe } from "../src/core/cache-probe.ts";
+import {
+	buildHeadProbeContext,
+	cacheProbeCapabilityFailure,
+	MIN_HEAD_PROBE_TOKENS,
+	runCacheProbe,
+} from "../src/core/cache-probe.ts";
 
 function model(api = "anthropic-messages"): Model<Api> {
 	return {
@@ -82,5 +87,35 @@ describe("cache probe contract", () => {
 		const result = await runCacheProbe(model("unknown-api"), context, {}, complete);
 		expect(result.kind).toBe("unsupported");
 		expect(complete).not.toHaveBeenCalled();
+	});
+});
+
+describe("head probe context", () => {
+	const big = (label: string) => ({ role: "user" as const, content: `${label}${"x".repeat(60_000)}`, timestamp: 1 });
+
+	it("head-truncation: keeps a message prefix byte-identical, never a partial message", () => {
+		const messages: Context["messages"] = [big("a"), big("b"), big("c"), big("d")];
+		const head = buildHeadProbeContext(messages, "system", context.tools, 40_000);
+		expect(head).toBeDefined();
+		const kept = head!.context.messages;
+		expect(kept.length).toBeGreaterThanOrEqual(2);
+		expect(kept.length).toBeLessThan(messages.length);
+		for (const [index, message] of kept.entries()) expect(message).toBe(messages[index]);
+		expect(head!.context.systemPrompt).toBe("system");
+		expect(head!.context.tools).toBe(context.tools);
+	});
+
+	it("head-minimum: refuses a single message or a prefix below the floor", () => {
+		expect(buildHeadProbeContext([big("a")], "system", context.tools, 100_000)).toBeUndefined();
+		expect(buildHeadProbeContext([{ role: "user", content: "short", timestamp: 1 }, { role: "user", content: "short", timestamp: 2 }], "system", undefined, 100_000)).toBeUndefined();
+		expect(MIN_HEAD_PROBE_TOKENS).toBeGreaterThan(0);
+	});
+
+	it("head-budget: a tiny budget cannot smuggle the whole conversation in", () => {
+		const messages: Context["messages"] = [big("a"), big("b"), big("c")];
+		const head = buildHeadProbeContext(messages, "system", undefined, 100_000);
+		expect(head).toBeDefined();
+		expect(head!.tokens).toBeLessThanOrEqual(100_000);
+		expect(head!.context.messages.length).toBeLessThanOrEqual(messages.length);
 	});
 });

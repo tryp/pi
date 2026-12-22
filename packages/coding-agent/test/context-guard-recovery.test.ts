@@ -94,9 +94,12 @@ function fakeSession(options: {
 	tools?: readonly unknown[];
 	cacheExpiryPreflight?: boolean;
 	cacheExpiryProbe?: boolean;
+	cacheProbeHead?: boolean;
 	cacheExpiryPreflightMinTokens?: number;
 	probeResult?: { kind: "warm" | "cold" | "inconclusive" | "error" | "unsupported"; reason?: string; tokens?: number };
+	probeResults?: Array<{ kind: "warm" | "cold" | "inconclusive" | "error" | "unsupported"; reason?: string; tokens?: number }>;
 	probeCalls?: number[];
+	headTrusted?: boolean;
 	cacheReadRate?: number;
 	hasExtensionCompactor?: boolean;
 	priorRequestTimestamp?: number | null;
@@ -134,7 +137,14 @@ function fakeSession(options: {
 					},
 				] as unknown as SessionEntry[]);
 	const session = {
-		model: { provider: "anthropic", api: "anthropic-messages", id: "claude-sonnet-4-6", contextWindow: 200_000, cost: { input: 3, cacheRead: options.cacheReadRate ?? 0.3, cacheWrite: 3, output: 15 } },
+		model: {
+			provider: "anthropic",
+			api: "anthropic-messages",
+			id: "claude-sonnet-4-6",
+			contextWindow: 200_000,
+			cost: { input: 3, cacheRead: options.cacheReadRate ?? 0.3, cacheWrite: 3, output: 15 },
+			...(options.headTrusted ? { cacheProbeHeadTrusted: true } : {}),
+		},
 		isCompacting: options.isCompacting ?? false,
 		agent: { state: { messages: options.messages, tools: options.tools ?? [], systemPrompt: "system" } },
 		sessionManager: { getBranch: () => priorRequest },
@@ -143,6 +153,7 @@ function fakeSession(options: {
 			getCompactionSettings: () => ({
 				enabled: options.enabled ?? true,
 				cacheExpiryProbe: options.cacheExpiryProbe ?? false,
+				cacheProbeHead: options.cacheProbeHead ?? false,
 				maxContextTokens: options.maxContextTokens,
 				reserveTokens: 16_384,
 				keepRecentTokens: 1,
@@ -157,7 +168,8 @@ function fakeSession(options: {
 		_cacheProbeAttempted: false,
 		_probeCacheState: async () => {
 			options.probeCalls?.push(1);
-			return options.probeResult ?? { kind: "error", reason: "not stubbed" };
+			const queued = options.probeResults?.shift();
+			return queued ?? options.probeResult ?? { kind: "error", reason: "not stubbed" };
 		},
 		_emit: (event: Record<string, unknown>) => {
 			emitted.push(event);
@@ -183,6 +195,11 @@ function fakeSession(options: {
 		},
 	};
 	return { session, emitted, failedEvents, diagnostics };
+}
+
+/** Long conversation of small messages: big enough for the preflight, small enough for a 5k head. */
+function manyMessages(): AgentMessage[] {
+	return Array.from({ length: 200 }, (_, index) => userMessage(`${index}${"m".repeat(2_000)}`));
 }
 
 describe("context guard refusal classification", () => {
@@ -504,6 +521,85 @@ describe("pre-send compaction gate", () => {
 		expect(probeCalls).toHaveLength(0);
 		expect(calls).toEqual([["cache-expiry", false]]);
 		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_skipped_outside_band" }));
+	});
+
+	it("probe-head-cold: skips the expensive full probe and still compacts", async () => {
+		const probeCalls: number[] = [];
+		const calls: Array<[string, boolean]> = [];
+		const { session, diagnostics } = fakeSession({
+			messages: manyMessages(),
+			cacheExpiryProbe: true,
+			cacheProbeHead: true,
+			probeResults: [{ kind: "cold", tokens: 2_100 }],
+			probeCalls,
+			compactionCalls: calls,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(probeCalls).toHaveLength(1);
+		expect(calls).toEqual([["cache-expiry", false]]);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_head_cold" }));
+	});
+
+	it("probe-head-warm-untrusted: escalates to the full probe instead of trusting the head", async () => {
+		const probeCalls: number[] = [];
+		const { session, diagnostics } = fakeSession({
+			messages: manyMessages(),
+			cacheExpiryProbe: true,
+			cacheProbeHead: true,
+			probeResults: [
+				{ kind: "warm", tokens: 2_100 },
+				{ kind: "warm", tokens: 120_000 },
+			],
+			probeCalls,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(probeCalls).toHaveLength(2);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_head_escalated" }));
+	});
+
+	it("probe-head-warm-full-cold: a warm head never authorises skipping compaction", async () => {
+		const probeCalls: number[] = [];
+		const calls: Array<[string, boolean]> = [];
+		const { session } = fakeSession({
+			messages: manyMessages(),
+			cacheExpiryProbe: true,
+			cacheProbeHead: true,
+			probeResults: [
+				{ kind: "warm", tokens: 2_100 },
+				{ kind: "cold", tokens: 120_000 },
+			],
+			probeCalls,
+			compactionCalls: calls,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(probeCalls).toHaveLength(2);
+		expect(calls).toEqual([["cache-expiry", false]]);
+	});
+
+	it("probe-head-warm-trusted: only the earned trust flag unlocks skipping compaction", async () => {
+		const probeCalls: number[] = [];
+		const calls: Array<[string, boolean]> = [];
+		const { session, diagnostics } = fakeSession({
+			messages: manyMessages(),
+			cacheExpiryProbe: true,
+			cacheProbeHead: true,
+			headTrusted: true,
+			probeResults: [{ kind: "warm", tokens: 2_100 }],
+			probeCalls,
+			compactionCalls: calls,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - CACHE_TTL_MS - 1,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(probeCalls).toHaveLength(1);
+		expect(calls).toEqual([]);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_head_warm_trusted" }));
 	});
 
 	it("probe-disabled: never calls the provider", async () => {

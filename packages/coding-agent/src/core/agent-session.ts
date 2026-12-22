@@ -57,6 +57,7 @@ import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { CACHE_TTL_MS, detectCacheMiss, recordCacheMissDiagnostic } from "./cache-stats.ts";
 import {
+	buildHeadProbeContext,
 	cacheProbeCapabilityFailure,
 	cacheProbeWorthwhile,
 	runCacheProbe,
@@ -1940,21 +1941,66 @@ export class AgentSession {
 				} else {
 					this._cacheProbeAttempted = true;
 					try {
-						const result = await this._probeCacheState(model);
+						const context: Context = {
+							systemPrompt: this.agent.state.systemPrompt,
+							messages: this.agent.state.messages as Context["messages"],
+							tools: this.agent.state.tools,
+						};
+						const trusted = (model as Model<any> & { cacheProbeHeadTrusted?: boolean }).cacheProbeHeadTrusted === true;
+						let result: CacheProbeResult;
+						let headTokens: number | null = null;
+						let headOutcome: string | null = null;
+						let escalated = false;
+						let headUsage: number | null = null;
+						if (settings.cacheProbeHead) {
+							const head = buildHeadProbeContext(context.messages, context.systemPrompt ?? "", context.tools, 5_000);
+							if (head) {
+								headTokens = head.tokens;
+								const headResult = await this._probeCacheState(model, head.context);
+								headOutcome = headResult.kind;
+								headUsage = "tokens" in headResult ? headResult.tokens : null;
+								if (headResult.kind === "cold") {
+									countProbe("probe_head_cold", `tokens=${head.tokens};cacheWrite=${headResult.tokens}`);
+									result = headResult;
+								} else if (headResult.kind === "warm" && trusted) {
+									countProbe("probe_head_warm_trusted", `tokens=${head.tokens};cacheRead=${headResult.tokens}`);
+									result = headResult;
+								} else if (headResult.kind === "warm" || headResult.kind === "inconclusive") {
+									escalated = true;
+									countProbe("probe_head_escalated", `outcome=${headResult.kind};tokens=${head.tokens}`);
+									result = await this._probeCacheState(model, context);
+								} else {
+									countProbe("probe_head_failed", `outcome=${headResult.kind}`);
+									result = headResult;
+								}
+							} else {
+								headOutcome = "unavailable";
+								countProbe("probe_head_failed", "prefix below minimum or fewer than two messages");
+								escalated = true;
+								result = await this._probeCacheState(model, context);
+							}
+						} else {
+							// Head probing disabled: the full-prefix probe decides, as before.
+							result = await this._probeCacheState(model, context);
+						}
+						this._appendDiagnostic({
+							kind: "cache_probe_head",
+							headPrefixTokens: headTokens,
+							outcome: headOutcome,
+							escalated,
+							headUsageTokens: headUsage,
+							fullUsageTokens: "tokens" in result ? result.tokens : null,
+						});
 						probeResult = result.kind;
 						if (result.kind === "warm") countProbe("probe_warm", `cacheRead=${result.tokens}`);
 						else if (result.kind === "cold") countProbe("probe_cold", `cacheWrite=${result.tokens}`);
 						else if (result.kind === "inconclusive") {
 							countProbe(result.reason === "tool-call-leak" ? "probe_tool_call_leak" : "probe_inconclusive", result.reason);
-							if (result.reason === "cache-usage-missing" || result.reason === "usage-block-missing") {
-								this._cacheProbeUnsupportedProviders.add(model.provider);
-							}
-						}
-						else if (result.kind === "unsupported") {
+							if (result.reason === "cache-usage-missing" || result.reason === "usage-block-missing") this._cacheProbeUnsupportedProviders.add(model.provider);
+						} else if (result.kind === "unsupported") {
 							countProbe("probe_unsupported_provider", result.reason);
 							this._cacheProbeUnsupportedProviders.add(model.provider);
-						}
-						else countProbe("probe_error", result.reason);
+						} else countProbe("probe_error", result.reason);
 					} catch (error) {
 						probeResult = "error";
 						countProbe("probe_error", error instanceof Error ? error.message : String(error));
@@ -2042,9 +2088,9 @@ export class AgentSession {
 		return compacted;
 	}
 
-	private async _probeCacheState(model: Model<any>): Promise<CacheProbeResult> {
+	private async _probeCacheState(model: Model<any>, overrideContext?: Context): Promise<CacheProbeResult> {
 		const auth = await this._getRequiredRequestAuth(model);
-		const context: Context = {
+		const context: Context = overrideContext ?? {
 			systemPrompt: this.agent.state.systemPrompt,
 			messages: this.agent.state.messages as Context["messages"],
 			tools: this.agent.state.tools,

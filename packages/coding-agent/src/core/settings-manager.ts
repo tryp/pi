@@ -60,6 +60,7 @@ export interface CompactionSettings {
 	 */
 	cacheExpiryPreflight?: boolean;
 	cacheExpiryProbe?: boolean;
+	cacheProbeHead?: boolean;
 	cacheExpiryProbeMaxIdleMs?: number;
 	/** Minimum estimated context tokens for the preflight. Default: 60,000. */
 	cacheExpiryPreflightMinTokens?: number;
@@ -937,6 +938,7 @@ export class SettingsManager {
 		borderlineFraction: number;
 		cacheExpiryPreflight: boolean;
 		cacheExpiryProbe: boolean;
+		cacheProbeHead: boolean;
 		cacheExpiryProbeMaxIdleMs: number;
 		cacheExpiryPreflightMinTokens: number;
 		triggerFractions: Record<string, number>;
@@ -1008,6 +1010,7 @@ export class SettingsManager {
 			borderlineFraction,
 			cacheExpiryPreflight: this.readCacheExpiryPreflightSetting(raw?.cacheExpiryPreflight),
 			cacheExpiryProbe: raw?.cacheExpiryProbe === true,
+			cacheProbeHead: raw?.cacheProbeHead === true,
 			cacheExpiryProbeMaxIdleMs: this.readCacheExpiryProbeMaxIdleMs(raw?.cacheExpiryProbeMaxIdleMs),
 			cacheExpiryPreflightMinTokens: this.readCacheExpiryPreflightMinTokens(raw?.cacheExpiryPreflightMinTokens),
 			triggerFractions,

@@ -151,6 +151,8 @@ export interface CompactionSettings {
 	cacheExpiryPreflight?: boolean;
 	/** Probe cache state before cache-expiry compaction. Default: false. */
 	cacheExpiryProbe?: boolean;
+	/** Use a cheap message-boundary head probe before the full probe. Default: false. */
+	cacheProbeHead?: boolean;
 	/** Latest idle gap eligible for a cache probe. Default: 900,000 ms. */
 	cacheExpiryProbeMaxIdleMs?: number;
 	/** Minimum estimated context tokens for the preflight. Default: 60,000. */
@@ -168,6 +170,7 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
 	borderlineFraction: 0.9,
 	cacheExpiryPreflight: true,
 	cacheExpiryProbe: false,
+	cacheProbeHead: false,
 	cacheExpiryProbeMaxIdleMs: 900_000,
 	cacheExpiryPreflightMinTokens: 60_000,
 	triggerFractions: {},

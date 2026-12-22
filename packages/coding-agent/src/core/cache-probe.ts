@@ -1,4 +1,5 @@
 import { completeSimple, type Api, type Context, type Model } from "@earendil-works/pi-ai/compat";
+import { estimateProviderContextTokens } from "./compaction/compaction.ts";
 
 export type CacheProbeResult =
 	| { kind: "warm"; tokens: number }
@@ -36,6 +37,27 @@ export function predictedCacheProbeCost(model: Model<Api>, prefixTokens: number)
 }
 
 const COMPACTION_RETAINED_TAIL_FRACTION = 0.26;
+export const MIN_HEAD_PROBE_TOKENS = 2_048;
+
+/** Return the largest message-boundary prefix within budget, without changing shared breakpoints. */
+export function buildHeadProbeContext(
+	messages: Context["messages"],
+	systemPrompt: string,
+	tools: Context["tools"],
+	headTokenBudget: number,
+): { context: Context; tokens: number } | undefined {
+	let head: Context["messages"] = [];
+	let tokens = estimateProviderContextTokens(head, systemPrompt, tools).tokens;
+	for (const message of messages) {
+		const candidate = [...head, message];
+		const candidateTokens = estimateProviderContextTokens(candidate, systemPrompt, tools).tokens;
+		if (candidateTokens > headTokenBudget) break;
+		head = candidate;
+		tokens = candidateTokens;
+	}
+	if (head.length < 2 || tokens < MIN_HEAD_PROBE_TOKENS) return undefined;
+	return { context: { systemPrompt, messages: head, tools }, tokens };
+}
 
 /** Keep a narrow price sanity check; idle age, not price alone, is the decision variable. */
 export function cacheProbeWorthwhile(model: Model<Api>, prefixTokens: number): boolean {
