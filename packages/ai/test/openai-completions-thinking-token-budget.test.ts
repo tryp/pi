@@ -56,7 +56,7 @@ function vllmModel(
 	},
 ): Model<"openai-completions"> {
 	return {
-		id: "zai-org/glm-5.2",
+		id: "zai-org/glm-5.3",
 		name: "GLM 5.2 (local vLLM)",
 		api: "openai-completions",
 		provider: "local-vllm",

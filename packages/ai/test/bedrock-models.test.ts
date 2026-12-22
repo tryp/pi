@@ -30,8 +30,8 @@ describe("Amazon Bedrock Models", () => {
 	});
 
 	it("exposes Claude Opus 5 through an inference profile only", () => {
-		expect(models.some((model) => model.id === "global.anthropic.claude-opus-5")).toBe(true);
-		expect(models.some((model) => model.id === "anthropic.claude-opus-5")).toBe(false);
+		expect(models.some((model) => model.id === "global.anthropic.claude-opus-4-8")).toBe(true);
+		expect(models.some((model) => model.id === "anthropic.claude-opus-4-8")).toBe(false);
 	});
 
 	if (hasBedrockCredentials() && process.env.BEDROCK_EXTENSIVE_MODEL_TEST) {

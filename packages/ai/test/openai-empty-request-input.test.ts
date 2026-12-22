@@ -232,7 +232,7 @@ describe("the refusal is terminal, not a retryable provider error", () => {
 	it("classifies as a request_construction failure", () => {
 		const origin = classifyRequestFailure({
 			error: refused,
-			normalized: { message: refused.message },
+			normalized: { message: refused.message, messageCarriesBody: false },
 			phase: "before_headers",
 			transport: "websocket",
 			usageTokens: 0,
@@ -243,7 +243,7 @@ describe("the refusal is terminal, not a retryable provider error", () => {
 	it("is never retried", () => {
 		const origin = classifyRequestFailure({
 			error: refused,
-			normalized: { message: refused.message },
+			normalized: { message: refused.message, messageCarriesBody: false },
 			phase: "before_headers",
 			transport: "websocket",
 			usageTokens: 0,

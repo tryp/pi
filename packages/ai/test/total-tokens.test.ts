@@ -105,10 +105,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.ANTHROPIC_API_KEY)("Anthropic (API Key)", () => {
 		it(
-			"claude-sonnet-4-5 - should return totalTokens equal to sum of components",
+			"claude-sonnet-4-6 - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("anthropic", "claude-sonnet-4-5");
+				const llm = getModel("anthropic", "claude-sonnet-4-6");
 
 				console.log(`\nAnthropic / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, { apiKey: process.env.ANTHROPIC_API_KEY });
@@ -223,10 +223,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.GEMINI_API_KEY)("Google", () => {
 		it(
-			"gemini-2.5-flash - should return totalTokens equal to sum of components",
+			"gemini-3.5-flash - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("google", "gemini-2.5-flash");
+				const llm = getModel("google", "gemini-3.5-flash");
 
 				console.log(`\nGoogle / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm);
@@ -265,7 +265,7 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.GROQ_API_KEY)("Groq", () => {
 		it(
-			"openai/gpt-oss-120b - should return totalTokens equal to sum of components",
+			"moonshotai/Kimi-K3 - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
 				const llm = getModel("groq", "openai/gpt-oss-120b");
@@ -311,10 +311,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!hasCloudflareWorkersAICredentials())("Cloudflare Workers AI", () => {
 		it(
-			"@cf/moonshotai/kimi-k2.6 - should return totalTokens equal to sum of components",
+			"@cf/meta/llama-3.3-70b-instruct-fp8-fast - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("cloudflare-workers-ai", "@cf/moonshotai/kimi-k2.6");
+				const llm = getModel("cloudflare-workers-ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
 
 				console.log(`\nCloudflare Workers AI / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, {
@@ -336,10 +336,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!hasCloudflareAiGatewayCredentials())("Cloudflare AI Gateway", () => {
 		it(
-			"workers-ai/@cf/moonshotai/kimi-k2.6 - should return totalTokens equal to sum of components",
+			"workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("cloudflare-ai-gateway", "workers-ai/@cf/moonshotai/kimi-k2.6");
+				const llm = getModel("cloudflare-ai-gateway", "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast");
 
 				console.log(`\nCloudflare AI Gateway / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, {
@@ -423,8 +423,8 @@ describe("totalTokens field", () => {
 	// =========================================================================
 
 	liveProviderDescribe.skipIf(!process.env.ZAI_API_KEY)("z.ai", () => {
-		it("glm-5.2 - should return totalTokens equal to sum of components", { retry: 3, timeout: 60000 }, async () => {
-			const llm = getModel("zai", "glm-5.2");
+		it("glm-5.3 - should return totalTokens equal to sum of components", { retry: 3, timeout: 60000 }, async () => {
+			const llm = getModel("zai", "glm-5.3");
 
 			console.log(`\nz.ai / ${llm.id}:`);
 			const { first, second } = await testTotalTokensWithCache(llm, { apiKey: process.env.ZAI_API_KEY });
@@ -443,10 +443,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.MISTRAL_API_KEY)("Mistral", () => {
 		it(
-			"devstral-medium-latest - should return totalTokens equal to sum of components",
+			"mistral-medium-latest - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("mistral", "devstral-medium-latest");
+				const llm = getModel("mistral", "mistral-medium-latest");
 
 				console.log(`\nMistral / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, { apiKey: process.env.MISTRAL_API_KEY });
@@ -489,10 +489,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.XIAOMI_API_KEY)("Xiaomi MiMo (API billing)", () => {
 		it(
-			"mimo-v2.5-pro - should return totalTokens equal to sum of components",
+			"mimo-v2.6-pro - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("xiaomi", "mimo-v2.5-pro");
+				const llm = getModel("xiaomi", "mimo-v2.6-pro");
 
 				console.log(`\nXiaomi MiMo / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, { apiKey: process.env.XIAOMI_API_KEY });
@@ -512,10 +512,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.XIAOMI_TOKEN_PLAN_CN_API_KEY)("Xiaomi MiMo Token Plan (CN)", () => {
 		it(
-			"mimo-v2.5-pro - should return totalTokens equal to sum of components",
+			"mimo-v2.6-pro - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("xiaomi-token-plan-cn", "mimo-v2.5-pro");
+				const llm = getModel("xiaomi-token-plan-cn", "mimo-v2.6-pro");
 
 				console.log(`\nXiaomi MiMo Token Plan CN / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, {
@@ -537,10 +537,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.XIAOMI_TOKEN_PLAN_AMS_API_KEY)("Xiaomi MiMo Token Plan (AMS)", () => {
 		it(
-			"mimo-v2.5-pro - should return totalTokens equal to sum of components",
+			"mimo-v2.6-pro - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("xiaomi-token-plan-ams", "mimo-v2.5-pro");
+				const llm = getModel("xiaomi-token-plan-ams", "mimo-v2.6-pro");
 
 				console.log(`\nXiaomi MiMo Token Plan AMS / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, {
@@ -562,10 +562,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.XIAOMI_TOKEN_PLAN_SGP_API_KEY)("Xiaomi MiMo Token Plan (SGP)", () => {
 		it(
-			"mimo-v2.5-pro - should return totalTokens equal to sum of components",
+			"mimo-v2.6-pro - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("xiaomi-token-plan-sgp", "mimo-v2.5-pro");
+				const llm = getModel("xiaomi-token-plan-sgp", "mimo-v2.6-pro");
 
 				console.log(`\nXiaomi MiMo Token Plan SGP / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, {
@@ -685,10 +685,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.AI_GATEWAY_API_KEY)("Vercel AI Gateway", () => {
 		it(
-			"google/gemini-2.5-flash - should return totalTokens equal to sum of components",
+			"google/gemini-3.5-flash - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("vercel-ai-gateway", "google/gemini-2.5-flash");
+				const llm = getModel("vercel-ai-gateway", "google/gemini-3.5-flash");
 
 				console.log(`\nVercel AI Gateway / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, { apiKey: process.env.AI_GATEWAY_API_KEY });
@@ -708,10 +708,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!process.env.OPENROUTER_API_KEY)("OpenRouter", () => {
 		it(
-			"anthropic/claude-sonnet-4 - should return totalTokens equal to sum of components",
+			"anthropic/claude-sonnet-4.6 - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("openrouter", "anthropic/claude-sonnet-4");
+				const llm = getModel("openrouter", "anthropic/claude-sonnet-4.6");
 
 				console.log(`\nOpenRouter / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, { apiKey: process.env.OPENROUTER_API_KEY });
@@ -759,10 +759,10 @@ describe("totalTokens field", () => {
 		);
 
 		it(
-			"google/gemini-2.5-flash - should return totalTokens equal to sum of components",
+			"google/gemini-3.5-flash - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("openrouter", "google/gemini-2.5-flash");
+				const llm = getModel("openrouter", "google/gemini-3.5-flash");
 
 				console.log(`\nOpenRouter / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm, { apiKey: process.env.OPENROUTER_API_KEY });
@@ -841,10 +841,10 @@ describe("totalTokens field", () => {
 
 	liveProviderDescribe.skipIf(!hasBedrockCredentials())("Amazon Bedrock", () => {
 		it(
-			"claude-sonnet-4-5 - should return totalTokens equal to sum of components",
+			"claude-sonnet-4-6 - should return totalTokens equal to sum of components",
 			{ retry: 3, timeout: 60000 },
 			async () => {
-				const llm = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-5-20250929-v1:0");
+				const llm = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-6");
 
 				console.log(`\nAmazon Bedrock / ${llm.id}:`);
 				const { first, second } = await testTotalTokensWithCache(llm);

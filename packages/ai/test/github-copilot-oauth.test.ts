@@ -133,7 +133,7 @@ describe("GitHub Copilot OAuth device flow", () => {
 	// The picker catalogs below must name ids that exist in the generated GitHub Copilot
 	// catalog: the provider intersects the credential's availableModelIds with it, and the
 	// policy filter requires Object.hasOwn(GITHUB_COPILOT_MODELS, id). gpt-4.1 and
-	// claude-sonnet-4.5 used to satisfy that and have since left the catalog, so those
+	// claude-sonnet-4.6 used to satisfy that and have since left the catalog, so those
 	// fixtures failed with [] (or, where the expectation was [], passed vacuously).
 	afterEach(() => {
 		vi.unstubAllGlobals();

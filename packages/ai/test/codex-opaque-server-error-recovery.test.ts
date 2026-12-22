@@ -150,7 +150,10 @@ describe("codex opaque server_error recovery", () => {
 		expect(hasReasoning(payloads[0])).toBe(true);
 		expect(hasReasoning(payloads[1])).toBe(false);
 		// Everything that is not reasoning must survive suppression.
-		expect(payloads[1].input.length).toBeGreaterThan(0);
+		const retryInput = payloads[1]?.input;
+		expect(Array.isArray(retryInput)).toBe(true);
+		if (!Array.isArray(retryInput)) throw new Error("retry payload input must be an array");
+		expect(retryInput.length).toBeGreaterThan(0);
 	});
 
 	it("gives up after exactly one retry when the retry also fails", async () => {

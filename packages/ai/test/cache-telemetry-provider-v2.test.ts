@@ -1145,7 +1145,7 @@ describe("cache telemetry v2 provider transport fixtures", () => {
 			},
 		} as unknown as Anthropic;
 		const anthropicResult = consume(
-			streamAnthropic(getBuiltinModel("anthropic", "claude-sonnet-4-5"), context, {
+			streamAnthropic(getBuiltinModel("anthropic", "claude-sonnet-4-6"), context, {
 				apiKey: "offline-key",
 				client: retryingAnthropic,
 				maxRetries: 1,
@@ -1363,7 +1363,7 @@ describe("cache telemetry v2 provider transport fixtures", () => {
 
 	it("captures Anthropic request through the fake SDK client", async () => {
 		const telemetry = createTelemetryCollector();
-		const stream = streamAnthropic(getBuiltinModel("anthropic", "claude-sonnet-4-5"), context, {
+		const stream = streamAnthropic(getBuiltinModel("anthropic", "claude-sonnet-4-6"), context, {
 			apiKey: "offline-key",
 			client: createFakeAnthropicClient(),
 			cacheTelemetry: telemetry.observer,
@@ -2205,7 +2205,7 @@ describe("cache telemetry wire payload fidelity", () => {
 		const { on } = await withAndWithout(async (observer) => {
 			anthropicRequests.length = 0;
 			await consume(
-				streamAnthropic(getBuiltinModel("anthropic", "claude-sonnet-4-5"), context, {
+				streamAnthropic(getBuiltinModel("anthropic", "claude-sonnet-4-6"), context, {
 					apiKey: "offline-key",
 					client: createFakeAnthropicClient(),
 					...(observer ? { cacheTelemetry: observer } : {}),
@@ -2345,18 +2345,23 @@ vi.mock("@google/genai", async (importOriginal) => {
 
 describe("cache telemetry wire payload fidelity for SDK-serialized adapters", () => {
 	const googleParams = (): unknown[] => (globalThis as { __googleParams?: unknown[] }).__googleParams ?? [];
-	const googleModel = (api: "google-generative-ai" | "google-vertex"): Model<"google-generative-ai"> => ({
+	const googleModel: Model<"google-generative-ai"> = {
 		id: "offline-gemini",
 		name: "Offline Gemini",
-		api,
-		provider: api === "google-vertex" ? "google-vertex" : "google",
+		api: "google-generative-ai",
+		provider: "google",
 		baseUrl: "https://offline.invalid",
 		reasoning: false,
 		input: ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: 1000,
 		maxTokens: 100,
-	}) as Model<"google-generative-ai">;
+	};
+	const googleVertexModel: Model<"google-vertex"> = {
+		...googleModel,
+		api: "google-vertex",
+		provider: "google-vertex",
+	};
 
 	async function toggle(
 		run: (observer: CacheTelemetryObserver | undefined) => Promise<string>,
@@ -2378,7 +2383,7 @@ describe("cache telemetry wire payload fidelity for SDK-serialized adapters", ()
 		const { on } = await toggle(async (observer) => {
 			googleParams().length = 0;
 			await consume(
-				streamGoogle(googleModel("google-generative-ai"), context, {
+				streamGoogle(googleModel, context, {
 					apiKey: "offline-key",
 					...(observer ? { cacheTelemetry: observer } : {}),
 				}),
@@ -2392,7 +2397,7 @@ describe("cache telemetry wire payload fidelity for SDK-serialized adapters", ()
 		const { on } = await toggle(async (observer) => {
 			googleParams().length = 0;
 			await consume(
-				streamVertex(googleModel("google-vertex"), context, {
+				streamVertex(googleVertexModel, context, {
 					apiKey: "offline-key",
 					...(observer ? { cacheTelemetry: observer } : {}),
 				}),

@@ -348,8 +348,8 @@ async function multiTurn<TApi extends Api>(model: Model<TApi>, options?: StreamO
 }
 
 describe("Generate E2E Tests", () => {
-	liveProviderDescribe.skipIf(!process.env.GEMINI_API_KEY)("Gemini Provider (gemini-2.5-flash)", () => {
-		const llm = getModel("google", "gemini-2.5-flash");
+	liveProviderDescribe.skipIf(!process.env.GEMINI_API_KEY)("Gemini Provider (gemini-3.5-flash)", () => {
+		const llm = getModel("google", "gemini-3.5-flash");
 
 		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
@@ -621,7 +621,7 @@ describe("Generate E2E Tests", () => {
 	liveProviderDescribe.skipIf(!hasCloudflareWorkersAICredentials())(
 		"Cloudflare Workers AI Provider (Kimi K2.6 via OpenAI Completions)",
 		() => {
-			const llm = getModel("cloudflare-workers-ai", "@cf/moonshotai/kimi-k2.6");
+			const llm = getModel("cloudflare-workers-ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
 
 			it("should complete basic text generation", { retry: 3 }, async () => {
 				await basicTextGeneration(llm);
@@ -648,7 +648,7 @@ describe("Generate E2E Tests", () => {
 	liveProviderDescribe.skipIf(!hasCloudflareAiGatewayCredentials())(
 		"Cloudflare AI Gateway → Workers AI (Kimi K2.6 via /compat)",
 		() => {
-			const llm = getModel("cloudflare-ai-gateway", "workers-ai/@cf/moonshotai/kimi-k2.6");
+			const llm = getModel("cloudflare-ai-gateway", "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast");
 
 			it("should complete basic text generation", { retry: 3 }, async () => {
 				await basicTextGeneration(llm);
@@ -706,9 +706,9 @@ describe("Generate E2E Tests", () => {
 	);
 
 	liveProviderDescribe.skipIf(!hasCloudflareAiGatewayCredentials() || !process.env.ANTHROPIC_API_KEY)(
-		"Cloudflare AI Gateway → Anthropic BYOK (claude-sonnet-4.5 via /anthropic messages)",
+		"Cloudflare AI Gateway → Anthropic BYOK (claude-sonnet-4-6 via /anthropic messages)",
 		() => {
-			const llm = getModel("cloudflare-ai-gateway", "claude-sonnet-4.5");
+			const llm = getModel("cloudflare-ai-gateway", "claude-sonnet-4.6");
 			const options = { headers: { Authorization: `Bearer ${process.env.ANTHROPIC_API_KEY}` } };
 			const thinkingOptions = {
 				...options,
@@ -827,7 +827,7 @@ describe("Generate E2E Tests", () => {
 	liveProviderDescribe.skipIf(!process.env.NVIDIA_API_KEY)(
 		"NVIDIA NIM Provider (Nemotron 3 Super via OpenAI Completions)",
 		() => {
-			const llm = getModel("nvidia", "nvidia/nemotron-3-super-120b-a12b");
+			const llm = getModel("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b");
 
 			it("should complete basic text generation", { retry: 3 }, async () => {
 				await basicTextGeneration(llm);
@@ -854,7 +854,7 @@ describe("Generate E2E Tests", () => {
 	liveProviderDescribe.skipIf(!process.env.OPENROUTER_API_KEY)(
 		"OpenRouter Provider (glm-4.5v via OpenAI Completions)",
 		() => {
-			const llm = getModel("openrouter", "z-ai/glm-4.5v");
+			const llm = getModel("openrouter", "z-ai/glm-5v-turbo");
 
 			it("should complete basic text generation", { retry: 3 }, async () => {
 				await basicTextGeneration(llm);
@@ -883,9 +883,9 @@ describe("Generate E2E Tests", () => {
 	);
 
 	liveProviderDescribe.skipIf(!process.env.AI_GATEWAY_API_KEY)(
-		"Vercel AI Gateway Provider (google/gemini-2.5-flash via Anthropic Messages)",
+		"Vercel AI Gateway Provider (google/gemini-3.5-flash via Anthropic Messages)",
 		() => {
-			const llm = getModel("vercel-ai-gateway", "google/gemini-2.5-flash");
+			const llm = getModel("vercel-ai-gateway", "google/gemini-3.5-flash");
 
 			it("should complete basic text generation", { retry: 3 }, async () => {
 				await basicTextGeneration(llm);
@@ -963,8 +963,8 @@ describe("Generate E2E Tests", () => {
 		},
 	);
 
-	liveProviderDescribe.skipIf(!process.env.ZAI_API_KEY)("zAI Provider (glm-5.2 via OpenAI Completions)", () => {
-		const llm = getModel("zai", "glm-5.2");
+	liveProviderDescribe.skipIf(!process.env.ZAI_API_KEY)("zAI Provider (glm-5.3 via OpenAI Completions)", () => {
+		const llm = getModel("zai", "glm-5.3");
 
 		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
@@ -991,8 +991,8 @@ describe("Generate E2E Tests", () => {
 		});
 	});
 
-	liveProviderDescribe.skipIf(!process.env.MISTRAL_API_KEY)("Mistral Provider (devstral-medium-latest)", () => {
-		const llm = getModel("mistral", "devstral-medium-latest");
+	liveProviderDescribe.skipIf(!process.env.MISTRAL_API_KEY)("Mistral Provider (mistral-medium-latest)", () => {
+		const llm = getModel("mistral", "mistral-medium-latest");
 
 		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
@@ -1018,9 +1018,9 @@ describe("Generate E2E Tests", () => {
 	});
 
 	liveProviderDescribe.skipIf(!process.env.MISTRAL_API_KEY)(
-		"Mistral Provider (pixtral-12b with image support)",
+		"Mistral Provider (mistral-large-latest with image support)",
 		() => {
-			const llm = getModel("mistral", "pixtral-12b");
+			const llm = getModel("mistral", "mistral-large-latest");
 
 			it("should complete basic text generation", { retry: 3 }, async () => {
 				await basicTextGeneration(llm);
@@ -1097,7 +1097,7 @@ describe("Generate E2E Tests", () => {
 	liveProviderDescribe.skipIf(!process.env.XIAOMI_API_KEY)(
 		"Xiaomi MiMo (API billing) Provider (Xiaomi MiMo-V2.5-Pro via Anthropic Messages)",
 		() => {
-			const llm = getModel("xiaomi", "mimo-v2.5-pro");
+			const llm = getModel("xiaomi", "mimo-v2.6-pro");
 			const thinkingOptions = {
 				thinkingEnabled: true,
 				reasoningEffort: "high",
@@ -1128,7 +1128,7 @@ describe("Generate E2E Tests", () => {
 	liveProviderDescribe.skipIf(!process.env.XIAOMI_TOKEN_PLAN_CN_API_KEY)(
 		"Xiaomi MiMo Token Plan Provider (Xiaomi MiMo-V2.5-Pro via Anthropic Messages, CN region)",
 		() => {
-			const llm = getModel("xiaomi-token-plan-cn", "mimo-v2.5-pro");
+			const llm = getModel("xiaomi-token-plan-cn", "mimo-v2.6-pro");
 			const thinkingOptions = {
 				thinkingEnabled: true,
 				reasoningEffort: "high",
@@ -1159,7 +1159,7 @@ describe("Generate E2E Tests", () => {
 	liveProviderDescribe.skipIf(!process.env.XIAOMI_TOKEN_PLAN_AMS_API_KEY)(
 		"Xiaomi MiMo Token Plan Provider (Xiaomi MiMo-V2.5-Pro via Anthropic Messages, AMS region)",
 		() => {
-			const llm = getModel("xiaomi-token-plan-ams", "mimo-v2.5-pro");
+			const llm = getModel("xiaomi-token-plan-ams", "mimo-v2.6-pro");
 			const thinkingOptions = {
 				thinkingEnabled: true,
 				reasoningEffort: "high",
@@ -1190,7 +1190,7 @@ describe("Generate E2E Tests", () => {
 	liveProviderDescribe.skipIf(!process.env.XIAOMI_TOKEN_PLAN_SGP_API_KEY)(
 		"Xiaomi MiMo Token Plan Provider (Xiaomi MiMo-V2.5-Pro via Anthropic Messages, SGP region)",
 		() => {
-			const llm = getModel("xiaomi-token-plan-sgp", "mimo-v2.5-pro");
+			const llm = getModel("xiaomi-token-plan-sgp", "mimo-v2.6-pro");
 			const thinkingOptions = {
 				thinkingEnabled: true,
 				reasoningEffort: "high",
@@ -1420,12 +1420,12 @@ describe("Generate E2E Tests", () => {
 		});
 
 		it.skipIf(!githubCopilotToken)("should handle thinking", { retry: 2 }, async () => {
-			const thinkingModel = getModel("github-copilot", "gpt-5-mini");
+			const thinkingModel = getModel("github-copilot", "gpt-5.6-luna");
 			await handleThinking(thinkingModel, { apiKey: githubCopilotToken, reasoningEffort: "high" });
 		});
 
 		it.skipIf(!githubCopilotToken)("should handle multi-turn with thinking and tools", { retry: 3 }, async () => {
-			const thinkingModel = getModel("github-copilot", "gpt-5-mini");
+			const thinkingModel = getModel("github-copilot", "gpt-5.6-luna");
 			await multiTurn(thinkingModel, { apiKey: githubCopilotToken, reasoningEffort: "high" });
 		});
 
@@ -1589,8 +1589,8 @@ describe("Generate E2E Tests", () => {
 		});
 	});
 
-	liveProviderDescribe.skipIf(!hasBedrockCredentials())("Amazon Bedrock Provider (claude-sonnet-4-5)", () => {
-		const llm = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-5-20250929-v1:0");
+	liveProviderDescribe.skipIf(!hasBedrockCredentials())("Amazon Bedrock Provider (claude-sonnet-4-6)", () => {
+		const llm = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-6");
 
 		it("should complete basic text generation", { retry: 3 }, async () => {
 			await basicTextGeneration(llm);
@@ -1666,7 +1666,7 @@ describe("Generate E2E Tests", () => {
 			});
 
 			it("should pass requestMetadata to the SDK payload", { retry: 3 }, async () => {
-				const llmSonnet = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-5-20250929-v1:0");
+				const llmSonnet = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-6");
 				let capturedPayload: unknown;
 				const metadata = { app: "pi-test", env: "ci" };
 				const response = await complete(
@@ -1694,7 +1694,7 @@ describe("Generate E2E Tests", () => {
 			});
 
 			it("should omit requestMetadata from payload when not provided", { retry: 3 }, async () => {
-				const llmSonnet = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-5-20250929-v1:0");
+				const llmSonnet = getModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-6");
 				let capturedPayload: unknown;
 				const response = await complete(
 					llmSonnet,

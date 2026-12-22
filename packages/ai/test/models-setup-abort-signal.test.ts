@@ -56,7 +56,10 @@ function abortableProvider() {
 		id: model.provider,
 		auth: { apiKey: abortableAuth() },
 		models: [model],
-		api: { stream: () => Promise.reject(new Error("unreachable")) as never },
+		api: {
+			stream: () => Promise.reject(new Error("unreachable")) as never,
+			streamSimple: () => Promise.reject(new Error("unreachable")) as never,
+		},
 	});
 }
 
@@ -96,7 +99,11 @@ describe("models setup-failure signal forwarding", () => {
 		models.setProvider(abortableProvider());
 		const controller = new AbortController();
 
-		const pending = models.fetchDeferred(model, { id: "handle" }, { signal: controller.signal });
+		const pending = models.fetchDeferred(
+			model,
+			{ id: "handle", provider: model.provider, modelId: model.id, api: model.api },
+			{ signal: controller.signal },
+		);
 		controller.abort();
 		const message = await pending;
 

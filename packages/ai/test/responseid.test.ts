@@ -25,7 +25,7 @@ async function expectResponseId<TApi extends Api>(model: Model<TApi>, options: S
 
 describe("responseId E2E Tests", () => {
 	liveProviderDescribe.skipIf(!process.env.GEMINI_API_KEY)("Google Provider", () => {
-		const llm = getModel("google", "gemini-2.5-flash");
+		const llm = getModel("google", "gemini-3.5-flash");
 
 		it("should expose responseId", { retry: 3, timeout: 30000 }, async () => {
 			await expectResponseId(llm);
@@ -63,7 +63,7 @@ describe("responseId E2E Tests", () => {
 	});
 
 	liveProviderDescribe.skipIf(!process.env.OPENAI_API_KEY)("OpenAI Responses Provider", () => {
-		const llm = getModel("openai", "gpt-5-mini");
+		const llm = getModel("openai", "gpt-5.4-mini");
 
 		it("should expose responseId", { retry: 3, timeout: 30000 }, async () => {
 			await expectResponseId(llm);
@@ -71,7 +71,7 @@ describe("responseId E2E Tests", () => {
 	});
 
 	liveProviderDescribe.skipIf(!process.env.ANTHROPIC_API_KEY)("Anthropic Provider", () => {
-		const llm = getModel("anthropic", "claude-sonnet-4-5");
+		const llm = getModel("anthropic", "claude-sonnet-4-6");
 
 		it("should expose responseId", { retry: 3, timeout: 30000 }, async () => {
 			await expectResponseId(llm);
@@ -89,7 +89,7 @@ describe("responseId E2E Tests", () => {
 	});
 
 	liveProviderDescribe.skipIf(!process.env.MISTRAL_API_KEY)("Mistral Provider", () => {
-		const llm = getModel("mistral", "devstral-medium-latest");
+		const llm = getModel("mistral", "mistral-medium-latest");
 
 		it("should expose responseId", { retry: 3, timeout: 30000 }, async () => {
 			await expectResponseId(llm);

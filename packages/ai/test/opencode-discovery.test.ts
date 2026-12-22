@@ -164,7 +164,7 @@ describe("opencode helpers", () => {
 		const other = buildModelsFromEntries(
 			"opencode-go",
 			"https://opencode.ai/inference/go",
-			[{ id: "glm-5.2" }],
+			[{ id: "glm-5.3" }],
 			undefined,
 		);
 		expect((other[0]?.compat as any)?.requiresReasoningContentOnAssistantMessages).toBeUndefined();
@@ -205,8 +205,8 @@ describe("opencode helpers", () => {
 
 		const nonDeepSeekProviderData = {
 			models: {
-				"glm-5.2": {
-					id: "glm-5.2",
+				"glm-5.3": {
+					id: "glm-5.3",
 					provider: { npm: null },
 					interleaved: { field: "reasoning_content" },
 				},
@@ -215,7 +215,7 @@ describe("opencode helpers", () => {
 		const nonDeepSeek = buildModelsFromEntries(
 			"opencode-go",
 			"https://opencode.ai/inference/go",
-			[{ id: "glm-5.2" }],
+			[{ id: "glm-5.3" }],
 			nonDeepSeekProviderData,
 		)[0]!;
 		expect((nonDeepSeek.compat as any)?.thinkingFormat).toBeUndefined();
@@ -241,7 +241,7 @@ describe("opencode helpers", () => {
 		]) {
 			expect(isDeepSeekModelId(modelId)).toBe(true);
 		}
-		for (const modelId of ["glm-5.2", "kimi-k2.6", "qwen3.6-plus", "gpt-5.6-luna", "deepseek/deepseek-v4-flash"]) {
+		for (const modelId of ["glm-5.3", "kimi-k2.6", "qwen3.6-plus", "gpt-5.6-luna", "deepseek/deepseek-v4-flash"]) {
 			expect(isDeepSeekModelId(modelId)).toBe(false);
 		}
 	});

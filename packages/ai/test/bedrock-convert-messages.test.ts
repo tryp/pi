@@ -59,7 +59,7 @@ import { stream as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
 import type { Context, Message, Model } from "../src/types.ts";
 
 const baseModel: Model<"bedrock-converse-stream"> = {
-	id: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+	id: "us.anthropic.claude-sonnet-4-6",
 	name: "Claude Sonnet 4.5 (US)",
 	api: "bedrock-converse-stream",
 	provider: "amazon-bedrock",

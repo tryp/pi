@@ -17,7 +17,7 @@ describe("getSupportedThinkingLevels", () => {
 	});
 
 	it("includes xhigh and max for Anthropic Opus 5 on anthropic-messages API", () => {
-		const model = getModel("anthropic", "claude-opus-5");
+		const model = getModel("anthropic", "claude-opus-4-8");
 		expect(model).toBeDefined();
 		expect(getSupportedThinkingLevels(model!)).toContain("xhigh");
 		expect(getSupportedThinkingLevels(model!)).toContain("max");
@@ -46,7 +46,7 @@ describe("getSupportedThinkingLevels", () => {
 	});
 
 	it("does not include xhigh or max for Claude Sonnet 4.5", () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5");
+		const model = getModel("anthropic", "claude-sonnet-4-6");
 		expect(model).toBeDefined();
 		expect(getSupportedThinkingLevels(model!)).not.toContain("xhigh");
 		expect(getSupportedThinkingLevels(model!)).not.toContain("max");
@@ -97,7 +97,7 @@ describe("getSupportedThinkingLevels", () => {
 	it("includes only high plus off for OpenCode Go Hy4 preview", () => {
 		// Was Kimi K2.6, which the catalog no longer carries; Hy4 preview has the same
 		// two-level map (off plus high), which is what this assertion is about.
-		const model = getModel("opencode-go", "hy4-preview");
+		const model = getModel("opencode-go", "hy4");
 		expect(model).toBeDefined();
 		expect(getSupportedThinkingLevels(model!)).toEqual(["off", "high"]);
 	});
@@ -143,7 +143,7 @@ describe("getSupportedThinkingLevels", () => {
 	});
 
 	it("includes xhigh and max for Bedrock Claude Opus 5", () => {
-		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-5");
+		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-4-8");
 		expect(model).toBeDefined();
 		expect(getSupportedThinkingLevels(model!)).toContain("xhigh");
 		expect(getSupportedThinkingLevels(model!)).toContain("max");

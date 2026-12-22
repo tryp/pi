@@ -10,7 +10,7 @@ import { buildZaiModelsFromCatalog, fetchZaiModels } from "../src/providers/zai-
 import type { Model } from "../src/types.ts";
 
 const STATIC_MODEL: Model<"openai-completions"> = {
-	id: "glm-4.7",
+	id: "glm-5.3",
 	name: "Curated GLM-4.7",
 	api: "openai-completions",
 	provider: "zai",
@@ -89,7 +89,7 @@ describe("zai dynamic discovery", () => {
 	it("keeps static models on collisions and appends unseen catalog ids", () => {
 		const models = buildZaiModelsFromCatalog(
 			catalogWith({
-				"glm-4.7": { id: "glm-4.7", name: "Catalog GLM-4.7", tool_call: true, reasoning: false },
+				"glm-5.3": { id: "glm-5.3", name: "Catalog GLM-4.7", tool_call: true, reasoning: false },
 				"glm-5.1": { id: "glm-5.1", tool_call: true, reasoning: true },
 			}),
 			STATIC_MODELS,
@@ -116,7 +116,7 @@ describe("zai dynamic discovery", () => {
 
 	it("persists discovered models and restores them with the static baseline", async () => {
 		const response = catalogWith({
-			"glm-4.7": { id: "glm-4.7", name: "Catalog GLM-4.7", tool_call: true, reasoning: false },
+			"glm-5.3": { id: "glm-5.3", name: "Catalog GLM-4.7", tool_call: true, reasoning: false },
 			"glm-5.1": { id: "glm-5.1", tool_call: true, reasoning: true },
 			"glm-5.3-flashx": { id: "glm-5.3-flashx", tool_call: true, reasoning: true },
 		});
@@ -131,7 +131,7 @@ describe("zai dynamic discovery", () => {
 		const models = provider.getModels();
 		const stored = await store.read("zai");
 		expect(models.map((model) => model.id)).toEqual([...staticIds, "glm-5.1", "glm-5.3-flashx"]);
-		expect(models.find((model) => model.id === "glm-4.7")?.name).toBe("GLM-4.7");
+		expect(models.find((model) => model.id === "glm-5.3")?.name).toBe("GLM-4.7");
 		expect(stored?.models.map((model) => model.id)).toEqual(["glm-5.1", "glm-5.3-flashx"]);
 
 		const restoredProvider = makeProvider();

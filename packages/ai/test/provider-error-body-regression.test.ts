@@ -190,7 +190,7 @@ describe("provider error body passthrough (per-tier regression)", () => {
 	it("bedrock preserves the SDK validation message when the response body is a stream", async () => {
 		bedrockMock.sendError = Object.assign(
 			new Error(
-				"Invocation of model ID anthropic.claude-opus-5 with on-demand throughput isn't supported. Retry with an inference profile.",
+				"Invocation of model ID anthropic.claude-opus-4-8 with on-demand throughput isn't supported. Retry with an inference profile.",
 			),
 			{
 				name: "ValidationException",
@@ -202,7 +202,7 @@ describe("provider error body passthrough (per-tier regression)", () => {
 			},
 		);
 
-		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-5");
+		const model = getModel("amazon-bedrock", "global.anthropic.claude-opus-4-8");
 		const output = await drainResult(streamSimpleBedrock(model, { messages: context.messages }, {}));
 
 		expect(output.stopReason).toBe("error");

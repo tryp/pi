@@ -66,7 +66,7 @@ describe("normalizeProviderError", () => {
 
 	it("ignores a Bedrock response stream instead of serializing its internals", () => {
 		const error = Object.assign(
-			new Error("Invocation of model ID anthropic.claude-opus-5 with on-demand throughput isn't supported."),
+			new Error("Invocation of model ID anthropic.claude-opus-4-8 with on-demand throughput isn't supported."),
 			{
 				name: "ValidationException",
 				$metadata: { httpStatusCode: 400 },

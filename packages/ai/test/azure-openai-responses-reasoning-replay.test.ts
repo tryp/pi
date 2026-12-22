@@ -6,7 +6,7 @@ import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
 
 function createModel(): Model<"azure-openai-responses"> {
 	return {
-		id: "gpt-5-mini",
+		id: "gpt-5.4-mini",
 		name: "GPT-5 Mini",
 		api: "azure-openai-responses",
 		provider: "azure-openai-responses",

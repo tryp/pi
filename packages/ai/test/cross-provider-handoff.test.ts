@@ -55,7 +55,7 @@ interface ProviderModelPair {
 
 const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	// Anthropic
-	{ provider: "anthropic", model: "claude-sonnet-4-5", label: "anthropic-claude-sonnet-4-5" },
+	{ provider: "anthropic", model: "claude-sonnet-4-6", label: "anthropic-claude-sonnet-4-6" },
 	// Google
 	{ provider: "google", model: "gemini-3-flash-preview", label: "google-gemini-3-flash-preview" },
 	// OpenAI
@@ -65,37 +65,37 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 		label: "openai-completions-gpt-4o-mini",
 		apiOverride: "openai-completions",
 	},
-	{ provider: "openai", model: "gpt-5-mini", label: "openai-responses-gpt-5-mini" },
+	{ provider: "openai", model: "gpt-5.4-mini", label: "openai-responses-gpt-5.4-mini" },
 	{ provider: "azure-openai-responses", model: "gpt-4o-mini", label: "azure-openai-responses-gpt-4o-mini" },
 	// OpenAI Codex
 	{ provider: "openai-codex", model: "gpt-5.5", label: "openai-codex-gpt-5.5" },
 	// GitHub Copilot
-	{ provider: "github-copilot", model: "claude-sonnet-4.6", label: "copilot-claude-sonnet-4.6" },
+	{ provider: "github-copilot", model: "claude-sonnet-4-6", label: "copilot-claude-sonnet-4.6" },
 	{ provider: "github-copilot", model: "gpt-5.3-codex", label: "copilot-gpt-5.3-codex" },
 	{ provider: "github-copilot", model: "gemini-4-argon", label: "copilot-gemini-4-argon" },
 	{ provider: "github-copilot", model: "grok-4.5", label: "copilot-grok-4.5" },
 	// Amazon Bedrock
 	{
 		provider: "amazon-bedrock",
-		model: "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
-		label: "bedrock-claude-sonnet-4-5",
+		model: "global.anthropic.claude-sonnet-4-6",
+		label: "bedrock-claude-sonnet-4-6",
 	},
 	// xAI
 	{ provider: "xai", model: "grok-4.3", label: "xai-grok-4.3" },
 	// Cerebras
 	{ provider: "cerebras", model: "qwen-3.8-27b", label: "cerebras-qwen-3.8-27b" },
 	// Cloudflare Workers AI
-	{ provider: "cloudflare-workers-ai", model: "@cf/moonshotai/kimi-k2.6", label: "cloudflare-kimi-k2.6" },
+	{ provider: "cloudflare-workers-ai", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", label: "cloudflare-kimi-k2.6" },
 	// Cloudflare AI Gateway
 	{
 		provider: "cloudflare-ai-gateway",
-		model: "workers-ai/@cf/moonshotai/kimi-k2.6",
+		model: "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
 		label: "cloudflare-gateway-kimi-k2.6",
 	},
 	{
 		provider: "cloudflare-ai-gateway",
-		model: "claude-sonnet-4.5",
-		label: "cloudflare-gateway-claude-sonnet-4.5",
+		model: "claude-sonnet-4-6",
+		label: "cloudflare-gateway-claude-sonnet-4-6",
 		upstreamApiKeyEnv: "ANTHROPIC_API_KEY",
 	},
 	{
@@ -105,23 +105,23 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 		upstreamApiKeyEnv: "OPENAI_API_KEY",
 	},
 	// Groq
-	{ provider: "groq", model: "openai/gpt-oss-120b", label: "groq-gpt-oss-120b" },
+	{ provider: "groq", model: "moonshotai/Kimi-K3", label: "groq-gpt-oss-120b" },
 	// Hugging Face
 	{ provider: "huggingface", model: "moonshotai/Kimi-K2.5", label: "huggingface-kimi-k2.5" },
 	// Together AI
 	{ provider: "together", model: "moonshotai/Kimi-K3", label: "together-kimi-k3" },
 	// Baseten
-	{ provider: "baseten", model: "zai-org/GLM-5.2", label: "baseten-glm-5.2" },
+	{ provider: "baseten", model: "zai-org/GLM-5.2", label: "baseten-glm-5.3" },
 	// Kimi For Coding
 	{ provider: "kimi-coding", model: "kimi-for-coding", label: "kimi-for-coding" },
 	// Mistral
-	{ provider: "mistral", model: "devstral-medium-latest", label: "mistral-devstral-medium" },
+	{ provider: "mistral", model: "mistral-medium-latest", label: "mistral-devstral-medium" },
 	// MiniMax
 	{ provider: "minimax", model: "MiniMax-M2.7", label: "minimax-m2.7" },
 	{ provider: "minimax-cn", model: "MiniMax-M2.7", label: "minimax-m2.7" },
 	// OpenCode Zen
 	{ provider: "opencode", model: "big-pickle", label: "zen-big-pickle" },
-	{ provider: "opencode", model: "claude-sonnet-4-5", label: "zen-claude-sonnet-4-5" },
+	{ provider: "opencode", model: "claude-sonnet-4-6", label: "zen-claude-sonnet-4-6" },
 	{ provider: "opencode", model: "gemini-3.5-flash", label: "zen-gemini-3.5-flash" },
 	{ provider: "opencode", model: "deepseek-v4-pro", label: "zen-deepseek-v4-pro" },
 	{ provider: "opencode", model: "gpt-5.2-codex", label: "zen-gpt-5.2-codex" },
@@ -150,8 +150,8 @@ const PROVIDER_MODEL_PAIRS: ProviderModelPair[] = [
 	},
 	{
 		provider: "qwen-token-plan-individual",
-		model: "glm-5.2",
-		label: "qwen-token-plan-individual-glm-5.2",
+		model: "glm-5.3",
+		label: "qwen-token-plan-individual-glm-5.3",
 	},
 ];
 

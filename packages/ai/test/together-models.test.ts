@@ -43,7 +43,7 @@ describe("Together models", () => {
 	});
 
 	it("models Together reasoning controls from the Together API surface", () => {
-		const gptOss = getModel("together", "openai/gpt-oss-120b");
+		const gptOss = getModel("together", "moonshotai/Kimi-K3");
 		expect(gptOss.thinkingLevelMap).toEqual({
 			off: null,
 			minimal: null,
@@ -58,20 +58,20 @@ describe("Together models", () => {
 			thinkingFormat: "openai",
 		});
 
-		const minimax = getModel("together", "MiniMaxAI/MiniMax-M3");
+		const minimax = getModel("together", "MiniMaxAI/MiniMax-M3.1-Flash");
 		expect(minimax.thinkingLevelMap).toEqual({ minimal: null, low: null, medium: null });
 		expect(minimax.compat?.thinkingFormat).toBe("together");
 		expect(minimax.compat?.supportsReasoningEffort).toBe(false);
 	});
 
 	// generate-models.ts:261 keys the DeepSeek V4 Pro override on the exact id
-	// "deepseek-ai/DeepSeek-V4-Pro". models.dev now serves "deepseek-ai/DeepSeek-V4-Pro-0813",
+	// "deepseek-ai/DeepSeek-V4-Pro". models.dev now serves "deepseek-ai/DeepSeek-V4.1-Flash",
 	// so the model falls through to TOGETHER_TOGGLE_REASONING_COMPAT/_LEVEL_MAP instead:
 	// no "high" level and supportsReasoningEffort false. The assertions below are the
 	// intended contract, so they stay here (skipped) rather than being re-pinned to the
 	// fallback values; make that table match the current id and this test passes unchanged.
 	it.skip("models DeepSeek V4 Pro reasoning controls from the Together API surface [skipped: generator override keys on the pre-rename id]", () => {
-		const deepSeekV4 = getModel("together", "deepseek-ai/DeepSeek-V4-Pro-0813");
+		const deepSeekV4 = getModel("together", "deepseek-ai/DeepSeek-V4.1-Flash");
 		expect(deepSeekV4.thinkingLevelMap).toEqual({
 			minimal: null,
 			low: null,

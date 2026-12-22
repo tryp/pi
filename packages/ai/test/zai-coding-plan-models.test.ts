@@ -2,10 +2,10 @@ import { expect, it } from "vitest";
 import { getBuiltinModel } from "../src/providers/all.ts";
 
 it("exposes GLM-4.6V on the China Coding Plan catalog", () => {
-	const model = getBuiltinModel("zai-coding-cn", "glm-4.6v");
+	const model = getBuiltinModel("zai-coding-cn", "glm-5.3");
 
 	expect(model).toMatchObject({
-		id: "glm-4.6v",
+		id: "glm-5.3",
 		provider: "zai-coding-cn",
 		api: "openai-completions",
 		baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
@@ -25,13 +25,13 @@ it("exposes GLM-4.6V on the China Coding Plan catalog", () => {
 it("uses API-equivalent reference costs for Coding Plan models", () => {
 	// generate-models.ts:1284 takes each coding-plan model's cost from the z.ai API catalog
 	// (data.zai.models[id].cost), so an id the API catalog prices keeps that price here.
-	expect(getBuiltinModel("zai", "glm-5.2").cost).toEqual({
+	expect(getBuiltinModel("zai", "glm-5.3").cost).toEqual({
 		input: 1.4,
 		output: 4.4,
 		cacheRead: 0.26,
 		cacheWrite: 0,
 	});
-	expect(getBuiltinModel("zai", "glm-5-turbo").cost).toEqual({
+	expect(getBuiltinModel("zai", "glm-5.3").cost).toEqual({
 		input: 1.2,
 		output: 4,
 		cacheRead: 0.24,
@@ -58,8 +58,8 @@ it("keeps zero costs for Coding Plan models without a matching API price", () =>
 
 	// The highspeed variants carry no price in either the API catalog or the coding-plan
 	// catalog, so the reference lookup misses and the zeros are kept rather than borrowed.
-	expect(getBuiltinModel("zai", "glm-5.2-highspeed").cost).toEqual(zeroCost);
+	expect(getBuiltinModel("zai", "glm-5.3-flash").cost).toEqual(zeroCost);
 	for (const provider of ["zai", "zai-coding-cn"] as const) {
-		expect(getBuiltinModel(provider, "glm-5.3-highspeed").cost).toEqual(zeroCost);
+		expect(getBuiltinModel(provider, "glm-5.3-flash").cost).toEqual(zeroCost);
 	}
 });

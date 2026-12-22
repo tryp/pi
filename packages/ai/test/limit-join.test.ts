@@ -51,14 +51,14 @@ const FIXTURE = {
 		},
 	},
 	anthropic: {
-		"claude-sonnet-4-5": {
+		"claude-sonnet-4-6": {
 			cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
 			maxTokens: 64_000,
 			contextWindow: 200_000,
 		},
 	},
 	opencode: {
-		"claude-sonnet-4-5": {
+		"claude-sonnet-4-6": {
 			cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
 			maxTokens: 64_000,
 			contextWindow: 200_000,
@@ -171,7 +171,7 @@ describe("joinPublishedLimits", () => {
 	it("refuses an id two providers price differently when no alias resolves it", () => {
 		const fill = joinPublishedLimits({
 			provider: "groq",
-			id: "claude-sonnet-4-5",
+			id: "claude-sonnet-4-6",
 			model: { cost: UNPRICED, maxTokens: 4096, costSource: "unknown" },
 		});
 
@@ -183,7 +183,7 @@ describe("joinPublishedLimits", () => {
 	it("prefers the same provider over any alias", () => {
 		const fill = joinPublishedLimits({
 			provider: "anthropic",
-			id: "claude-sonnet-4-5",
+			id: "claude-sonnet-4-6",
 			model: { cost: UNPRICED, maxTokens: 8192, costSource: "unknown" },
 		});
 
