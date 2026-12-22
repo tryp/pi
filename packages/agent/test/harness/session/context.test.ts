@@ -14,7 +14,7 @@ function assistantMessage(text: string): AssistantMessage {
 		content: [{ type: "text", text }],
 		api: "anthropic-messages",
 		provider: "anthropic",
-		model: "claude-sonnet-4-5",
+		model: "claude-sonnet-4-6",
 		usage: {
 			input: 0,
 			output: 0,

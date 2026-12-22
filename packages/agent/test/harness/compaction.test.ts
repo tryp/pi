@@ -70,7 +70,7 @@ function createAssistantMessage(text: string, usage = createMockUsage(100, 50)):
 		content: [{ type: "text", text }],
 		api: "anthropic-messages",
 		provider: "anthropic",
-		model: "claude-sonnet-4-5",
+		model: "claude-sonnet-4-6",
 		usage,
 		stopReason: "stop",
 		timestamp: Date.now(),
@@ -362,7 +362,7 @@ describe("harness compaction", () => {
 		const assistant = createMessageEntry(createAssistantMessage("a"), modelChange.id);
 		const thinkingChange = createThinkingLevelEntry("high", assistant.id);
 		const loaded = buildSessionContext([user, modelChange, assistant, thinkingChange]);
-		expect(loaded.model).toEqual({ provider: "anthropic", modelId: "claude-sonnet-4-5" });
+		expect(loaded.model).toEqual({ provider: "anthropic", modelId: "claude-sonnet-4-6" });
 		expect(loaded.thinkingLevel).toBe("high");
 	});
 

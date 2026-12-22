@@ -83,7 +83,7 @@ describe("AgentHarness v2 scaffold", () => {
 
 	it("keeps scaffold-safe configuration as defensive copies", async () => {
 		const harness = await createHarness();
-		const model = getModel("anthropic", "claude-sonnet-4-5");
+		const model = getModel("anthropic", "claude-sonnet-4-6");
 		await harness.setModel(model);
 		expect(await harness.getModel()).toBe(model);
 
