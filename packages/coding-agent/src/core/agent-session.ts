@@ -1235,6 +1235,7 @@ export class AgentSession {
 		// extension and listener dispatch above also picks up messages that turn_end
 		// handlers queued.
 		if (event.type === "turn_end") {
+			this._cacheProbeAttempted = false;
 			this._flushPendingCustomMessages();
 		}
 	};
@@ -1859,6 +1860,8 @@ export class AgentSession {
 		const cacheExpiryPreflight = settings.cacheExpiryPreflight ?? false;
 		const cacheExpiryPreflightMinTokens =
 			settings.cacheExpiryPreflightMinTokens ?? DEFAULT_COMPACTION_SETTINGS.cacheExpiryPreflightMinTokens!;
+		const cacheExpiryProbeMaxIdleMs =
+			settings.cacheExpiryProbeMaxIdleMs ?? DEFAULT_COMPACTION_SETTINGS.cacheExpiryProbeMaxIdleMs!;
 		const messages = this.agent.state.messages;
 		const estimatedTokens = estimateProviderContextTokens(
 			messages,
@@ -1872,6 +1875,7 @@ export class AgentSession {
 			cacheExpiryPreflight &&
 			idleMs !== null &&
 			idleMs >= CACHE_TTL_MS &&
+			idleMs <= cacheExpiryProbeMaxIdleMs &&
 			estimatedTokens < cacheExpiryPreflightMinTokens &&
 			settings.enabled &&
 			!this.isCompacting &&
@@ -1919,8 +1923,10 @@ export class AgentSession {
 				countProbe("probe_skipped_disabled");
 			} else if (this._cacheProbeAttempted) {
 				countProbe("probe_skipped_backoff");
-			} else if (!model || estimatedTokens < cacheExpiryPreflightMinTokens) {
-				countProbe("probe_skipped_small");
+			} else if (!model) {
+				countProbe("probe_unsupported_provider", "no selected model");
+			} else if (idleMs === null || idleMs > cacheExpiryProbeMaxIdleMs) {
+				countProbe("probe_skipped_outside_band");
 			} else {
 				const unsupportedReason = cacheProbeCapabilityFailure(model);
 				const worthProbing = cacheProbeWorthwhile(model, estimatedTokens);
@@ -1973,6 +1979,7 @@ export class AgentSession {
 			}
 			const compacted = this.agent.state.messages;
 			if (fired && compacted !== messages) {
+					this._cacheProbeAttempted = false;
 				tokensAfter = estimateProviderContextTokens(
 					compacted,
 					this.agent.state.systemPrompt,

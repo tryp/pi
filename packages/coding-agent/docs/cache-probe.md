@@ -1,33 +1,39 @@
 # Cache-state probe decision
 
-The cache probe is an opt-in preflight for the existing cache-expiry compaction decision. It is sent only after the configured cache TTL has elapsed and the existing preflight has decided that the context is large enough to consider compaction. It reuses the current system prompt, messages and tools, then appends one tiny user message and requests at most one output token. It does not enter the agent loop or session history.
+The cache probe is an opt-in preflight for the existing cache-expiry compaction decision. It is considered only when a compaction decision is at stake, the prefix meets the existing 60,000-token minimum, and the idle gap is inside the configured uncertainty band: `CACHE_TTL_MS <= idleMs <= compaction.cacheExpiryProbeMaxIdleMs`. The TTL is 300,000 ms and the default maximum is 900,000 ms (15 minutes).
+
+Outside the band we trust the measured idle/cache table rather than probing. Below the TTL, there is no cache-expiry compaction decision to make. Beyond 900 seconds, we assume cold and continue directly to the existing compaction decision without paying for a probe. The maximum is derived from the widest observed warm p99: 667 seconds for zai, with margin to 900 seconds. The setting defaults off (`compaction.cacheExpiryProbe: false`).
+
+A probe reuses the current system prompt, tools, and message array, then appends one tiny request-local user message and requests at most one output token. It uses `toolChoice: "none"` and calls `completeSimple` directly, outside the agent loop.
 
 ## Cost model
 
-All prices are per million tokens and come from the selected model's `model.cost.cacheRead` and `model.cost.cacheWrite` rates (with `model.cost.input` used for the avoided full-input estimate). When Anthropic reports `usage.cacheWrite1h`, it is a subset of cache writes with a longer retention charge and must be accounted for separately by pricing/telemetry; it is not added a second time to total cache writes. The 1-token response cost is additional and negligible for this comparison; reasoning-capable models may still charge reasoning tokens, so the default-off setting is important.
+Let `P` be the input-price cost of the full prefix. Rates are per million tokens and come from the selected model: `model.cost.cacheRead`, `model.cost.cacheWrite`, and `model.cost.input`. Anthropic's `usage.cacheWrite1h` is a reported subset of cache writes with a longer retention charge; it is not added a second time to total cache-write tokens. `Model.cost` does not expose a separate 1-hour write rate, so the reported split is retained in usage/telemetry pricing rather than invented in this probe gate.
 
-| State before probe | Probe prefix charge | Following real request | Approximate effect vs sending blind |
-| --- | --- | --- | --- |
-| Warm | `prefix tokens * cacheRead` | Reads the prefix; Anthropic documents that a cache read refreshes the cache TTL | Probe costs an extra prefix read. It is only worthwhile when it avoids a compaction that would rewrite/re-bill context or otherwise materially damage retained context. |
-| Cold | `prefix tokens * cacheWrite` | Reads the prefix warmed by the probe | The probe writes the prefix and the real request reads it; relative to a blind cold request, the premium is the write multiplier, not two full-price requests. |
-| No reported cache usage | Cannot distinguish warm from cold | Unknown | Do not probe that provider again in this session; fall back to the existing preflight decision. |
+| Case | Send blind | Probe plus send | Compaction | Decision |
+| --- | --- | --- | --- | --- |
+| Warm | about `0.1P` (cache read) | an extra about `0.1P` probe read on top of the real send | about `0.325P` for a 26% retained tail written at 1.25x | Probe can pay when it prevents an avoidable compaction. Anthropic documents that a cache read refreshes the TTL. |
+| Cold | about `1.25P` (cache write) | probe writes at about `1.25P`, then the real request reads the warmed prefix | about `0.325P` for that retained tail | A cold probe is not cheaper than compaction; relative to a blind cold send, its prefix premium is the write multiplier, not two full-price writes. The probe is a bet that the cache is still warm. |
+| No cache usage reported | Unknown | probe may be billed as a full write | Existing decision | Treat as inconclusive, fall back, and mark provider unsupported for this session. |
 
-The configured cost gate compares the conservative probe estimate (the larger of cache-read and cache-write rate times the estimated prefix) with the full-input cost of the context whose preflight decision would be changed. If the probe estimate is not lower, it is skipped. This is a guardrail, not a provider billing guarantee.
+Price alone cannot decide whether a probe is worthwhile. The probe's warm read costs about `0.1P`, while a compaction can cost about `0.325P`, but if the cache is actually cold the probe pays a write and does not avoid the cold-path cost. The price sanity check therefore only rejects models where the probe read rate is not below the estimated retained-tail rewrite rate: `cacheRead < 0.26 * cacheWrite`. The deciding gate is the uncertain idle band, not a claim that the probe is always cheaper.
+
+The 1-token response charge is additional; reasoning-capable models may still charge reasoning tokens. This is a residual risk and one reason the setting remains off by default.
 
 ## Evidence and assumptions
 
-Measured locally: no live provider measurements were made for this feature. The implementation checks the returned normalized usage for positive cache-read or cache-write tokens and records the observed count. It rejects missing/zero cache usage as inconclusive and rejects output exceeding the requested one token.
+No live probe has been measured. The only implementation evidence is the faux-provider test suite; no provider billing, cache survival, or 1-token response behavior was measured here. The 667-second zai warm p99 is an existing observation used to choose the 900-second band ceiling, not a measurement of this probe.
 
-Provider-doc assumptions: provider cache rates and cache behavior are represented by the model's published rate fields; Anthropic cache reads refresh TTL; `toolChoice: "none"` disables tool selection for supported adapters; `maxTokens: 1` limits normal generated output. These assumptions are not independently verified against live APIs here. Reasoning-token behavior and provider billing around a 1-token cap can differ, so probe output and reasoning cost remain a risk.
+Provider-doc assumptions: model rates reflect billing; Anthropic cache reads refresh TTL; `toolChoice: "none"` prevents tool selection on supporting adapters; and `maxTokens: 1` limits normal output. These claims are not live-verified by this change. Reasoning-token behavior and provider billing around a one-token cap may vary.
 
 ## Eligibility contract
 
-A provider is eligible only when its adapter accepts `toolChoice: "none"`, returns cache usage in the normalized usage block, and returns a usable usage block with the one-token request. The implementation's explicit API capability list currently admits Anthropic messages, OpenAI completions/responses (including Codex responses), Google Generative AI/Vertex, Bedrock Converse, Mistral conversations, and pi-messages adapters for a runtime probe. Other APIs are marked unsupported before a request, with the failed `toolChoice:none` capability named. A listed provider that omits cache usage is marked unsupported for the remainder of that session. A provider that ignores the token limit is also marked unsupported.
+The provider must (a) accept `toolChoice: "none"`, (b) report cache usage, and (c) return a usable usage block with the one-token request. The nine-API allowlist in code is declared based on adapter contracts, not verified per provider with live calls: Anthropic messages, OpenAI completions, OpenAI responses, OpenAI Codex responses, Google Generative AI, Google Vertex, Bedrock Converse, Mistral conversations, and pi-messages. Other APIs are refused before sending, with the unsupported capability named. A listed API that omits cache usage or ignores the token cap is marked unsupported for the rest of that session.
 
-If a response contains a tool call despite `toolChoice: "none"`, the response is discarded and never surfaced or executed. It is recorded as `probe_tool_call_leak` and treated as inconclusive.
+If any tool call leaks despite `toolChoice: "none"`, the response is discarded, never surfaced or executed, and recorded as an inconclusive `probe_tool_call_leak`.
 
 ## Safety and counters
 
-The probe uses `completeSimple` directly, not the agent loop. Its cloned context plus trailing probe user message is request-local. It cannot append to session history, execute tools, or contribute to turn usage. The preflight never compacts because of a probe result: warm skips compaction; cold, inconclusive, errors and unsupported cases retain today's preflight behavior. Probe usage is represented only by cache-probe diagnostic counters.
+The request-local context is cloned and does not enter session history, execute tools, or contribute to turn usage. Warm skips compaction with `skippedReason: "probe-warm"`; cold proceeds with existing behavior and records that the probe warmed the cache. Inconclusive, error, and unsupported results fall back to existing preflight behavior.
 
-Counters are persisted as `cache_probe_counter` diagnostics: `probe_warm`, `probe_cold`, `probe_inconclusive`, `probe_tool_call_leak`, `probe_unsupported_provider`, `probe_error`, `probe_skipped_disabled`, `probe_skipped_small`, `probe_skipped_cost`, and `probe_skipped_backoff`. The setting `compaction.cacheExpiryProbe` defaults to `false`.
+Counters are persisted as `cache_probe_counter` diagnostics: `probe_warm`, `probe_cold`, `probe_inconclusive`, `probe_tool_call_leak`, `probe_unsupported_provider`, `probe_error`, `probe_skipped_disabled`, `probe_skipped_small`, `probe_skipped_cost`, `probe_skipped_backoff`, and `probe_skipped_outside_band`.

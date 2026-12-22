@@ -669,6 +669,7 @@ describe("SettingsManager", () => {
 			expect(settings.borderlineFraction).toBe(DEFAULT_COMPACTION_SETTINGS.borderlineFraction);
 			expect(settings.cacheExpiryPreflight).toBe(true);
 			expect(settings.cacheExpiryProbe).toBe(false);
+			expect(settings.cacheExpiryProbeMaxIdleMs).toBe(900_000);
 			expect(settings.cacheExpiryPreflightMinTokens).toBe(60_000);
 		});
 
@@ -679,10 +680,17 @@ describe("SettingsManager", () => {
 
 		it("returns configured cache-expiry preflight settings", () => {
 			const manager = SettingsManager.inMemory({
-				compaction: { cacheExpiryPreflight: true, cacheExpiryPreflightMinTokens: 90_000 },
+				compaction: {
+					cacheExpiryPreflight: true,
+					cacheExpiryProbe: true,
+					cacheExpiryProbeMaxIdleMs: 1_000_000,
+					cacheExpiryPreflightMinTokens: 90_000,
+				},
 			});
 			expect(manager.getCompactionSettings()).toMatchObject({
 				cacheExpiryPreflight: true,
+				cacheExpiryProbe: true,
+				cacheExpiryProbeMaxIdleMs: 1_000_000,
 				cacheExpiryPreflightMinTokens: 90_000,
 			});
 		});

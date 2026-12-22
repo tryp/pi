@@ -60,6 +60,7 @@ export interface CompactionSettings {
 	 */
 	cacheExpiryPreflight?: boolean;
 	cacheExpiryProbe?: boolean;
+	cacheExpiryProbeMaxIdleMs?: number;
 	/** Minimum estimated context tokens for the preflight. Default: 60,000. */
 	cacheExpiryPreflightMinTokens?: number;
 	triggerFractions?: Record<string, number>; // provider/model-id overrides
@@ -936,6 +937,7 @@ export class SettingsManager {
 		borderlineFraction: number;
 		cacheExpiryPreflight: boolean;
 		cacheExpiryProbe: boolean;
+		cacheExpiryProbeMaxIdleMs: number;
 		cacheExpiryPreflightMinTokens: number;
 		triggerFractions: Record<string, number>;
 	} {
@@ -1006,9 +1008,20 @@ export class SettingsManager {
 			borderlineFraction,
 			cacheExpiryPreflight: this.readCacheExpiryPreflightSetting(raw?.cacheExpiryPreflight),
 			cacheExpiryProbe: raw?.cacheExpiryProbe === true,
+			cacheExpiryProbeMaxIdleMs: this.readCacheExpiryProbeMaxIdleMs(raw?.cacheExpiryProbeMaxIdleMs),
 			cacheExpiryPreflightMinTokens: this.readCacheExpiryPreflightMinTokens(raw?.cacheExpiryPreflightMinTokens),
 			triggerFractions,
 		};
+	}
+
+	private readCacheExpiryProbeMaxIdleMs(value: unknown): number {
+		if (value === undefined) return DEFAULT_COMPACTION_SETTINGS.cacheExpiryProbeMaxIdleMs!;
+		if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+		this.warnCompactionSetting(
+			"cacheExpiryProbeMaxIdleMs",
+			"Invalid compaction.cacheExpiryProbeMaxIdleMs; expected a finite non-negative millisecond value",
+		);
+		return DEFAULT_COMPACTION_SETTINGS.cacheExpiryProbeMaxIdleMs!;
 	}
 
 	private readCacheExpiryPreflightSetting(value: unknown): boolean {

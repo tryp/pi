@@ -489,6 +489,23 @@ describe("pre-send compaction gate", () => {
 		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_skipped_cost" }));
 	});
 
+	it("probe-outside-band: assumes cold and compacts without probing after 900 seconds", async () => {
+		const probeCalls: number[] = [];
+		const calls: Array<[string, boolean]> = [];
+		const { session, diagnostics } = fakeSession({
+			messages: [userMessage("m".repeat(60_000 * 4))],
+			cacheExpiryProbe: true,
+			probeCalls,
+			hasExtensionCompactor: true,
+			priorRequestTimestamp: Date.now() - 900_001,
+			compactionCalls: calls,
+		});
+		await internals.compactBeforeSubmit.call(session as unknown as SessionInternals);
+		expect(probeCalls).toHaveLength(0);
+		expect(calls).toEqual([["cache-expiry", false]]);
+		expect(diagnostics).toContainEqual(expect.objectContaining({ counter: "probe_skipped_outside_band" }));
+	});
+
 	it("probe-disabled: never calls the provider", async () => {
 		const probeCalls: number[] = [];
 		const { session } = fakeSession({

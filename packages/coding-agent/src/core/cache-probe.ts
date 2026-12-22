@@ -35,12 +35,14 @@ export function predictedCacheProbeCost(model: Model<Api>, prefixTokens: number)
 	return (prefixTokens * model.cost.cacheRead) / 1_000_000;
 }
 
-export function predictedAvoidedCompactionCost(model: Model<Api>, prefixTokens: number): number {
-	return (prefixTokens * model.cost.input) / 1_000_000;
-}
+const COMPACTION_RETAINED_TAIL_FRACTION = 0.26;
 
+/** Keep a narrow price sanity check; idle age, not price alone, is the decision variable. */
 export function cacheProbeWorthwhile(model: Model<Api>, prefixTokens: number): boolean {
-	return predictedCacheProbeCost(model, prefixTokens) < predictedAvoidedCompactionCost(model, prefixTokens);
+	const probeReadCost = predictedCacheProbeCost(model, prefixTokens);
+	const compactedTailWriteCost =
+		(prefixTokens * COMPACTION_RETAINED_TAIL_FRACTION * model.cost.cacheWrite) / 1_000_000;
+	return probeReadCost < compactedTailWriteCost;
 }
 
 export async function runCacheProbe(
