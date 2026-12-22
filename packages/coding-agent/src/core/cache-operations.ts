@@ -160,15 +160,17 @@ function newBudget(nodeCap = MAX_MESSAGE_NODES, textCap = MAX_MESSAGE_TEXT_BYTES
 	return { nodes: 0, textBytes: 0, nodeCap, textCap };
 }
 
-function digest(key: Uint8Array, value: string): string {
+function createFingerprintKey(): string {
+	// A string key avoids Node's object-key probing (isKeyObject/isCryptoKey), which
+	// calls native slot getters that throw and are caught for every Buffer key.
+	return randomBytes(32).toString("hex");
+}
+
+function digest(key: string, value: string): string {
 	return createHmac("sha256", key).update(value).digest("hex");
 }
 
-function boundedFingerprint(
-	value: unknown,
-	key: Uint8Array,
-	budget: FingerprintBudget = newBudget(),
-): string | undefined {
+function boundedFingerprint(value: unknown, key: string, budget: FingerprintBudget = newBudget()): string | undefined {
 	const state = budget;
 	const ancestors = new WeakSet<object>();
 	let activePath = "$";
@@ -177,28 +179,62 @@ function boundedFingerprint(
 		state.failurePath = path.slice(0, 512);
 		return undefined;
 	};
-	const visit = (item: unknown, depth: number, path = "$"): string | undefined => {
+	// One HMAC stream per fingerprint instead of one HMAC per scalar node. The recursive
+	// tokens are type-tagged and length-delimited so structurally different JSON values do
+	// not collide; strings and Dates still serialize to the same token on purpose.
+	const hasher = createHmac("sha256", key);
+	const updateText = (tag: string, text: string): void => {
+		hasher.update(`${tag}:${Buffer.byteLength(text, "utf8")}:`);
+		hasher.update(text);
+	};
+	const visit = (item: unknown, depth: number, path = "$"): boolean => {
 		activePath = path;
-		if (++state.nodes > state.nodeCap || depth > MAX_DEPTH) return fail("over_budget");
-		if (item === null || typeof item === "boolean" || typeof item === "number") return String(item);
-		if (typeof item === "string") {
-			state.textBytes += Buffer.byteLength(item, "utf8");
-			// Hash the complete string without retaining it. A plain SHA-256 digest keeps
-			// oversized strings comparable across processes; the byte count still feeds the
-			// whole-snapshot budget, so oversized snapshots remain explicitly incomplete.
-			return Buffer.byteLength(item, "utf8") > state.textCap
-				? createHash("sha256").update(item).digest("hex")
-				: digest(key, item);
+		if (++state.nodes > state.nodeCap || depth > MAX_DEPTH) return fail("over_budget") !== undefined;
+		if (item === null) {
+			hasher.update("null;");
+			return true;
 		}
-		if (typeof item !== "object") return fail("unusable_message");
-		if (ancestors.has(item)) return fail("cyclic");
+		if (typeof item === "boolean") {
+			hasher.update(item ? "b1;" : "b0;");
+			return true;
+		}
+		if (typeof item === "number") {
+			// JSON.stringify serializes non-finite numbers as null; match those bytes.
+			hasher.update(Number.isFinite(item) ? `n:${String(item)};` : "null;");
+			return true;
+		}
+		if (typeof item === "string") {
+			const bytes = Buffer.byteLength(item, "utf8");
+			state.textBytes += bytes;
+			// Hash oversized strings completely without retaining them. The byte count still
+			// feeds the whole-snapshot budget, so oversized snapshots remain incomplete.
+			if (bytes > state.textCap) {
+				const oversized = createHash("sha256").update(item).digest("hex");
+				updateText("h", oversized);
+			} else {
+				updateText("s", item);
+			}
+			return true;
+		}
+		if (typeof item !== "object") {
+			fail("unusable_message");
+			return false;
+		}
+		if (ancestors.has(item)) {
+			fail("cyclic");
+			return false;
+		}
 		// Dates occur in provider/session metadata; normalize them independent of object identity.
 		// A Date deliberately fingerprints like the plain ISO string with the same text, because
 		// `JSON.stringify` sends both as that identical text: the fingerprint predicts the bytes the
 		// provider caches, so two values that serialize the same must not read as a change.
 		if (item instanceof Date) {
-			if (!Number.isFinite(item.getTime())) return fail("unusable_message");
-			return digest(key, item.toISOString());
+			if (!Number.isFinite(item.getTime())) {
+				fail("unusable_message");
+				return false;
+			}
+			updateText("s", item.toISOString());
+			return true;
 		}
 		// Images may carry binary data as Buffer/Uint8Array. Hash bytes, never serialize them, and
 		// tag the digest: `JSON.stringify` sends a Uint8Array as `{"0":97,...}` and a string as
@@ -206,38 +242,52 @@ function boundedFingerprint(
 		// as the same cacheable content and hide a real change.
 		if (item instanceof Uint8Array) {
 			state.textBytes += item.byteLength;
-			if (state.textBytes > state.textCap) return fail("over_budget");
-			return digest(key, `u8:${createHmac("sha256", key).update(item).digest("hex")}`);
+			if (state.textBytes > state.textCap) {
+				fail("over_budget");
+				return false;
+			}
+			hasher.update(`u:${item.byteLength}:`);
+			hasher.update(item);
+			hasher.update(";");
+			return true;
 		}
 		ancestors.add(item);
 		try {
 			if (Array.isArray(item)) {
-				if (item.length > MAX_CONTENT_PARTS) return fail("over_budget");
-				const parts: string[] = [];
+				if (item.length > MAX_CONTENT_PARTS) {
+					fail("over_budget");
+					return false;
+				}
+				hasher.update("a;");
 				for (let index = 0; index < item.length; index++) {
 					const descriptor = Object.getOwnPropertyDescriptor(item, String(index));
-					if (!descriptor || !("value" in descriptor)) return fail("accessor_property", `${path}[${index}]`);
+					if (!descriptor || !("value" in descriptor)) {
+						fail("accessor_property", `${path}[${index}]`);
+						return false;
+					}
 					const value = descriptor.value;
 					// JSON.stringify renders undefined, functions, and symbols in arrays as null.
-					const part = visit(
-						value === undefined || typeof value === "function" || typeof value === "symbol" ? null : value,
-						depth + 1,
-						`${path}[${index}]`,
-					);
-					if (part === undefined) return undefined;
-					parts.push(part);
+					const child =
+						value === undefined || typeof value === "function" || typeof value === "symbol" ? null : value;
+					if (!visit(child, depth + 1, `${path}[${index}]`)) return false;
 				}
-				return digest(key, parts.join("|"));
+				hasher.update(";");
+				return true;
 			}
 			// Custom-prototype metadata is common in runtime messages. Observe its own enumerable
 			// data properties like a plain object; methods are excluded, accessors remain unsafe.
 			const names = Object.keys(item);
-			if (names.length > 256) return fail("over_budget");
-			const parts: string[] = [];
-			for (const name of names.sort()) {
+			if (names.length > 256) {
+				fail("over_budget");
+				return false;
+			}
+			hasher.update("o;");
+			for (const name of names) {
 				const descriptor = Object.getOwnPropertyDescriptor(item, name);
-				if (!descriptor || !("value" in descriptor))
-					return fail("accessor_property", `${path}[${JSON.stringify(name)}]`);
+				if (!descriptor || !("value" in descriptor)) {
+					fail("accessor_property", `${path}[${JSON.stringify(name)}]`);
+					return false;
+				}
 				// JSON.stringify omits these object properties; they must not affect the fingerprint.
 				if (
 					descriptor.value === undefined ||
@@ -246,17 +296,18 @@ function boundedFingerprint(
 				) {
 					continue;
 				}
-				const child = visit(descriptor.value, depth + 1, `${path}[${JSON.stringify(name)}]`);
-				if (child === undefined) return undefined;
-				parts.push(`${digest(key, name)}=${child}`);
+				updateText("k", name);
+				if (!visit(descriptor.value, depth + 1, `${path}[${JSON.stringify(name)}]`)) return false;
 			}
-			return digest(key, parts.join("|"));
+			hasher.update(";");
+			return true;
 		} finally {
 			ancestors.delete(item);
 		}
 	};
 	try {
-		return visit(value, 0);
+		if (!visit(value, 0)) return undefined;
+		return hasher.digest("hex");
 	} catch {
 		return fail("unusable_message", activePath);
 	}
@@ -332,7 +383,7 @@ function emptySnapshot(cause: CacheOperationUnavailableCause, count = 0): Messag
  * cause, instead of `undefined`, so a truncated observation stays distinguishable from an
  * absent one and the record can say which happened.
  */
-function messageSnapshot(messages: unknown, key: Uint8Array): MessageSnapshot {
+function messageSnapshot(messages: unknown, key: string): MessageSnapshot {
 	if (!Array.isArray(messages)) return emptySnapshot("not_an_array");
 	if (messages.length > MAX_MESSAGES) return emptySnapshot("too_many_messages", messages.length);
 	const digests: string[] = [];
@@ -579,7 +630,7 @@ export function cloneToolsForObservation(tools: readonly unknown[]): readonly un
  * membership change and a reorder change the request body's tool block and therefore the
  * provider's cached prefix.
  */
-function toolSnapshot(tools: readonly unknown[], key: Uint8Array): { id: string; sizeBytes: number } | undefined {
+function toolSnapshot(tools: readonly unknown[], key: string): { id: string; sizeBytes: number } | undefined {
 	const projection = cloneToolsForObservation(tools);
 	if (projection === undefined) return undefined;
 	const id = boundedFingerprint(projection, key);
@@ -669,7 +720,7 @@ function messageCategories(messages: unknown): Pick<CacheOperationObservation, "
 
 export function createCacheOperationInstrumentation(onObservation: (observation: CacheOperationObservation) => void) {
 	const epoch = randomBytes(16).toString("hex");
-	const key = randomBytes(32);
+	const key = createFingerprintKey();
 	let sequence = 0;
 	let dropped = 0;
 	const failureCounts: Record<string, number> = {};
@@ -705,8 +756,10 @@ export function createCacheOperationInstrumentation(onObservation: (observation:
 			let before = emptySnapshot("no_before_context");
 			let after = emptySnapshot("no_after_context");
 			try {
-				if (beforeMessages !== undefined) before = messageSnapshot(beforeMessages, key);
+				const sameMessages = beforeMessages !== undefined && beforeMessages === afterMessages;
 				if (afterMessages !== undefined) after = messageSnapshot(afterMessages, key);
+				if (sameMessages) before = after;
+				else if (beforeMessages !== undefined) before = messageSnapshot(beforeMessages, key);
 			} catch {
 				before = emptySnapshot("not_an_array");
 				after = emptySnapshot("not_an_array");
@@ -783,13 +836,30 @@ export function createCacheOperationInstrumentation(onObservation: (observation:
 			let beforePrompt: string | undefined;
 			let afterPrompt: string | undefined;
 			try {
-				if (before.messages !== undefined) beforeMessages = messageSnapshot(before.messages, key);
+				const sameMessages = before.messages !== undefined && before.messages === after.messages;
 				if (after.messages !== undefined) afterMessages = messageSnapshot(after.messages, key);
-				beforeTools = toolSnapshot(before.tools ?? [], key)?.id;
-				afterToolSnapshot = toolSnapshot(after.tools ?? [], key);
-				afterTools = afterToolSnapshot?.id;
-				beforePrompt = boundedFingerprint(before.systemPrompt, key);
-				afterPrompt = boundedFingerprint(after.systemPrompt, key);
+				if (sameMessages) beforeMessages = afterMessages;
+				else if (before.messages !== undefined) beforeMessages = messageSnapshot(before.messages, key);
+
+				const beforeToolsInput = before.tools ?? [];
+				const afterToolsInput = after.tools ?? [];
+				if (beforeToolsInput === afterToolsInput) {
+					afterToolSnapshot = toolSnapshot(afterToolsInput, key);
+					afterTools = afterToolSnapshot?.id;
+					beforeTools = afterTools;
+				} else {
+					beforeTools = toolSnapshot(beforeToolsInput, key)?.id;
+					afterToolSnapshot = toolSnapshot(afterToolsInput, key);
+					afterTools = afterToolSnapshot?.id;
+				}
+
+				if (before.systemPrompt === after.systemPrompt) {
+					afterPrompt = boundedFingerprint(after.systemPrompt, key);
+					beforePrompt = afterPrompt;
+				} else {
+					beforePrompt = boundedFingerprint(before.systemPrompt, key);
+					afterPrompt = boundedFingerprint(after.systemPrompt, key);
+				}
 			} catch {
 				beforeMessages = emptySnapshot("not_an_array");
 				afterMessages = emptySnapshot("not_an_array");
@@ -803,10 +873,7 @@ export function createCacheOperationInstrumentation(onObservation: (observation:
 			const systemPromptBytes = Buffer.byteLength(after.systemPrompt);
 			const messageId = afterMessages.cause === undefined ? digest(key, afterMessages.digests.join("|")) : null;
 			const nextRequestContext: Omit<CacheOperationPriorSuccessfulRequest, "requestId" | "provider" | "model"> = {
-				headSizeBytes:
-					afterToolSnapshot === undefined
-						? null
-						: systemPromptBytes + afterToolSnapshot.sizeBytes,
+				headSizeBytes: afterToolSnapshot === undefined ? null : systemPromptBytes + afterToolSnapshot.sizeBytes,
 				surfaces: {
 					messages: {
 						id: messageId,
@@ -1004,7 +1071,11 @@ export function createCacheOperationInstrumentation(onObservation: (observation:
 			previousFinal = undefined;
 			currentRequestContext = undefined;
 		},
-		associateRequest(requestId: string, provider: string, model: string): CacheOperationPriorSuccessfulRequest | undefined {
+		associateRequest(
+			requestId: string,
+			provider: string,
+			model: string,
+		): CacheOperationPriorSuccessfulRequest | undefined {
 			if (currentRequestContext) {
 				requestContexts.set(requestId, {
 					requestId,
