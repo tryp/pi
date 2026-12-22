@@ -38,7 +38,7 @@ function guardRefusalMessage(estimated = 204_260, threshold = 170_000): Assistan
 		role: "assistant",
 		content: [{ type: "text", text: "" }],
 		provider: "anthropic",
-		model: "claude-sonnet-4-5",
+		model: "claude-sonnet-4-6",
 		usage: {
 			input: 0,
 			output: 0,
@@ -113,7 +113,7 @@ function fakeSession(options: {
 						message: {
 							role: "assistant",
 							provider: "anthropic",
-							model: "claude-sonnet-4-5",
+							model: "claude-sonnet-4-6",
 							content: [{ type: "text", text: "previous" }],
 							usage: {
 								input: 1_000,
@@ -129,7 +129,7 @@ function fakeSession(options: {
 					},
 				] as unknown as SessionEntry[]);
 	const session = {
-		model: { provider: "anthropic", id: "claude-sonnet-4-5", contextWindow: 200_000 },
+		model: { provider: "anthropic", id: "claude-sonnet-4-6", contextWindow: 200_000 },
 		isCompacting: options.isCompacting ?? false,
 		agent: { state: { messages: options.messages, tools: options.tools ?? [], systemPrompt: "system" } },
 		sessionManager: { getBranch: () => priorRequest },
@@ -367,7 +367,7 @@ describe("pre-send compaction gate", () => {
 			skippedReason: null,
 			tokensAfter: expect.any(Number),
 			savedTokens: expect.any(Number),
-			model: "claude-sonnet-4-5",
+			model: "claude-sonnet-4-6",
 			provider: "anthropic",
 		});
 		expect(diagnostics[0].savedTokens).toBeGreaterThan(0);
@@ -699,7 +699,7 @@ it("recovers a refusal even when the newest usage predates the last compaction",
 describe("guard refusal is never retried", () => {
 	it("vetoes the refusal even when its threshold digits collide with an HTTP status pattern", () => {
 		const session = {
-			model: { provider: "anthropic", id: "claude-sonnet-4-5", contextWindow: 200_000 },
+			model: { provider: "anthropic", id: "claude-sonnet-4-6", contextWindow: 200_000 },
 			agent: { state: { messages: [], tools: [] } },
 			settingsManager: {
 				getCompactionSettings: () => ({ enabled: true, maxContextTokens: 5_000, reserveTokens: 16_384 }),

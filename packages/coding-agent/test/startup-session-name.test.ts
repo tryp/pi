@@ -46,7 +46,7 @@ function createSessionFile(projectDir: string, sessionFile: string): void {
 					role: "assistant",
 					content: [{ type: "text", text: "hello" }],
 					provider: "anthropic",
-					model: "claude-sonnet-4-5",
+					model: "claude-sonnet-4-6",
 					timestamp: Date.now(),
 				},
 			},
