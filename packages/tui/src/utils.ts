@@ -48,8 +48,13 @@ const terminalSpacingMarkRegex =
 const rgiEmojiRegex = /^\p{RGI_Emoji}$/v;
 
 // Cache for non-ASCII strings
-const WIDTH_CACHE_SIZE = 512;
+const WIDTH_CACHE_SIZE = 1024;
 const widthCache = new Map<string, number>();
+const GRAPHEME_WIDTH_CACHE_SIZE = 1024;
+const graphemeWidthCache = new Map<string, number>();
+const TRUNCATE_CACHE_SIZE = 1024;
+const TRUNCATE_CACHE_MAX_TEXT_LENGTH = 2048;
+const truncateCache = new Map<string, string>();
 
 export const cjkBreakRegex =
 	/[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}\p{Script_Extensions=Bopomofo}]/u;
@@ -118,11 +123,9 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 		}
 
 		let end = i;
-		while (end < text.length && text[end] !== "\t") {
-			const nextAnsi = extractAnsiCode(text, end);
-			if (nextAnsi) {
-				break;
-			}
+		while (end < text.length) {
+			const code = text.charCodeAt(end);
+			if (code === 0x09 || (code === 0x1b && extractAnsiCode(text, end))) break;
 			end++;
 		}
 
@@ -172,6 +175,22 @@ function finalizeTruncatedResult(
  * check to avoid running the RGI_Emoji regex unnecessarily.
  */
 function graphemeWidth(segment: string): number {
+	if (segment.length === 1) {
+		const code = segment.charCodeAt(0);
+		if (code >= 0x20 && code <= 0x7e) return 1;
+	}
+	const cached = graphemeWidthCache.get(segment);
+	if (cached !== undefined) return cached;
+	const width = computeGraphemeWidth(segment);
+	if (graphemeWidthCache.size >= GRAPHEME_WIDTH_CACHE_SIZE) {
+		const firstKey = graphemeWidthCache.keys().next().value;
+		if (firstKey !== undefined) graphemeWidthCache.delete(firstKey);
+	}
+	graphemeWidthCache.set(segment, width);
+	return width;
+}
+
+function computeGraphemeWidth(segment: string): number {
 	if (segment === "\t") {
 		return 3;
 	}
@@ -1056,6 +1075,28 @@ export function truncateToWidth(
 	ellipsis: string = "...",
 	pad: boolean = false,
 ): string {
+	if (maxWidth <= 0) return "";
+	if (text.length === 0) return pad ? " ".repeat(maxWidth) : "";
+	if (text.length <= TRUNCATE_CACHE_MAX_TEXT_LENGTH) {
+		const cacheKey = `${text.length}\u0000${maxWidth}\u0000${pad ? 1 : 0}\u0000${ellipsis.length}\u0000${ellipsis}${text}`;
+		const cached = truncateCache.get(cacheKey);
+		if (cached !== undefined) {
+			truncateCache.delete(cacheKey);
+			truncateCache.set(cacheKey, cached);
+			return cached;
+		}
+		const result = truncateToWidthUncached(text, maxWidth, ellipsis, pad);
+		if (truncateCache.size >= TRUNCATE_CACHE_SIZE) {
+			const firstKey = truncateCache.keys().next().value;
+			if (firstKey !== undefined) truncateCache.delete(firstKey);
+		}
+		truncateCache.set(cacheKey, result);
+		return result;
+	}
+	return truncateToWidthUncached(text, maxWidth, ellipsis, pad);
+}
+
+function truncateToWidthUncached(text: string, maxWidth: number, ellipsis: string, pad: boolean): string {
 	if (maxWidth <= 0) {
 		return "";
 	}
@@ -1145,11 +1186,9 @@ export function truncateToWidth(
 			}
 
 			let end = i;
-			while (end < text.length && text[end] !== "\t") {
-				const nextAnsi = extractAnsiCode(text, end);
-				if (nextAnsi) {
-					break;
-				}
+			while (end < text.length) {
+				const code = text.charCodeAt(end);
+				if (code === 0x09 || (code === 0x1b && extractAnsiCode(text, end))) break;
 				end++;
 			}
 

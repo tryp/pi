@@ -57,6 +57,22 @@ describe("truncateToWidth", () => {
 		assert.strictEqual(truncated.endsWith("\x1b[0m"), true);
 	});
 
+	it("does not collide cached truncations with different widths, ellipses, or padding", () => {
+		const text = "\x1b[31mhello world\x1b[0m";
+		const plain = truncateToWidth(text, 8);
+		const ellipsis = truncateToWidth(text, 8, "…");
+		const padded = truncateToWidth(text, 8, "…", true);
+		const widePad = truncateToWidth("hello", 8, "…", true);
+		assert.notStrictEqual(plain, ellipsis);
+		assert.strictEqual(visibleWidth(padded), 8);
+		assert.notStrictEqual(padded, widePad);
+		assert.strictEqual(visibleWidth(widePad), 8);
+		assert.strictEqual(truncateToWidth(text, 8), plain);
+		assert.strictEqual(truncateToWidth(text, 8, "…"), ellipsis);
+		assert.strictEqual(truncateToWidth(text, 8, "…", true), padded);
+		assert.strictEqual(truncateToWidth("hello", 8, "…", true), widePad);
+	});
+
 	it("keeps a contiguous prefix instead of skipping a wide grapheme and resuming later", () => {
 		const truncated = truncateToWidth("🙂\t界 \x1b_abc\x07", 7, "…", true);
 		assert.strictEqual(truncated, "🙂\t\x1b[0m…\x1b[0m ");

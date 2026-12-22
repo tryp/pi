@@ -77,7 +77,27 @@ interface KittyImageHeader {
 	rows: number;
 }
 
+const KITTY_HEADER_CACHE_SIZE = 2048;
+const KITTY_HEADER_CACHE_MAX_LENGTH = 1024;
+const kittyHeaderCache = new Map<string, KittyImageHeader | null>();
+
 function parseKittyImageHeader(line: string): KittyImageHeader | undefined {
+	if (line.length <= KITTY_HEADER_CACHE_MAX_LENGTH) {
+		const cached = kittyHeaderCache.get(line);
+		if (cached !== undefined) return cached ?? undefined;
+	}
+	const parsed = computeKittyImageHeader(line);
+	if (line.length <= KITTY_HEADER_CACHE_MAX_LENGTH) {
+		if (kittyHeaderCache.size >= KITTY_HEADER_CACHE_SIZE) {
+			const firstKey = kittyHeaderCache.keys().next().value;
+			if (firstKey !== undefined) kittyHeaderCache.delete(firstKey);
+		}
+		kittyHeaderCache.set(line, parsed ?? null);
+	}
+	return parsed;
+}
+
+function computeKittyImageHeader(line: string): KittyImageHeader | undefined {
 	const sequenceStart = line.indexOf(KITTY_SEQUENCE_PREFIX);
 	if (sequenceStart === -1) return undefined;
 	const paramsStart = sequenceStart + KITTY_SEQUENCE_PREFIX.length;

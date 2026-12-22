@@ -196,14 +196,29 @@ export function setCapabilities(caps: TerminalCapabilities): void {
 
 const KITTY_PREFIX = "\x1b_G";
 const ITERM2_PREFIX = "\x1b]1337;File=";
+const IMAGE_LINE_CACHE_SIZE = 2048;
+const IMAGE_LINE_CACHE_MAX_LENGTH = 1024;
+const imageLineCache = new Map<string, boolean>();
 
 export function isImageLine(line: string): boolean {
-	// Fast path: sequence at line start (single-row images)
-	if (line.startsWith(KITTY_PREFIX) || line.startsWith(ITERM2_PREFIX)) {
-		return true;
+	if (line.length <= IMAGE_LINE_CACHE_MAX_LENGTH) {
+		const cached = imageLineCache.get(line);
+		if (cached !== undefined) return cached;
 	}
-	// Slow path: sequence elsewhere (multi-row images have cursor-up prefix)
-	return line.includes(KITTY_PREFIX) || line.includes(ITERM2_PREFIX);
+	// Fast path: sequence at line start (single-row images)
+	const result =
+		line.startsWith(KITTY_PREFIX) || line.startsWith(ITERM2_PREFIX)
+			? // Slow path: sequence elsewhere (multi-row images have cursor-up prefix)
+				true
+			: line.includes(KITTY_PREFIX) || line.includes(ITERM2_PREFIX);
+	if (line.length <= IMAGE_LINE_CACHE_MAX_LENGTH) {
+		if (imageLineCache.size >= IMAGE_LINE_CACHE_SIZE) {
+			const firstKey = imageLineCache.keys().next().value;
+			if (firstKey !== undefined) imageLineCache.delete(firstKey);
+		}
+		imageLineCache.set(line, result);
+	}
+	return result;
 }
 
 /**
