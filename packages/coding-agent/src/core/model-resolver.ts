@@ -49,7 +49,7 @@ export const defaultModelPerProvider: Record<KnownProvider, string> = {
 	fireworks: "accounts/fireworks/models/kimi-k3",
 	together: "moonshotai/Kimi-K3",
 	baseten: "zai-org/GLM-5.2",
-	opencode: "kimi-k2.7-code",
+	opencode: "deepseek-v4.1-flash",
 	"opencode-go": "kimi-k3",
 	"kimi-coding": "kimi-for-coding",
 	"cloudflare-workers-ai": "@cf/meta/llama-4-scout-17b-16e-instruct",
