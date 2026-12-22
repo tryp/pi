@@ -1751,6 +1751,7 @@ describe("Generate E2E Tests", () => {
 			}
 		};
 
+		// biome-ignore lint/suspicious/noDuplicateTestHooks: this describe.skipIf suite is separate from the liveProviderDescribe sibling; Biome flattens the custom wrapper. Remove if this suite becomes a plain describe.
 		beforeAll(async () => {
 			// Start ollama server
 			ollamaProcess = spawn("ollama", ["serve"], {
