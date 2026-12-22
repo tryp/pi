@@ -10,6 +10,7 @@ import { AgentSession } from "../src/core/agent-session.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import {
 	defaultModelPerProvider,
+	resolveDefaultModelId,
 	findInitialModel,
 	getFallbackCounters,
 	getFallbackMetadata,
@@ -907,6 +908,18 @@ describe("default model selection", () => {
 		const catalog = getBuiltinModels("cloudflare-ai-gateway");
 		const preferred = catalog.at(-1)!;
 		expect(selectCatalogModel(catalog, preferred.id)).toBe(preferred);
+	});
+
+	test("a vanished preferred default falls back to the catalog instead of failing", () => {
+		const catalog = getBuiltinModels("opencode");
+		expect(catalog.length).toBeGreaterThan(0);
+		expect(resolveDefaultModelId("model-that-no-longer-exists", catalog)).toBe(catalog[0].id);
+		expect(resolveDefaultModelId(catalog.at(-1)!.id, catalog)).toBe(catalog.at(-1)!.id);
+		for (const provider of getBuiltinProviders()) {
+			const models = getBuiltinModels(provider);
+			if (models.length === 0) continue;
+			expect(resolveDefaultModelId(defaultModelPerProvider[provider], models)).toBeDefined();
+		}
 	});
 
 	test("built-in defaults exist in generated provider catalogs", () => {

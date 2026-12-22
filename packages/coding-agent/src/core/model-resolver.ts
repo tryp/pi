@@ -18,8 +18,16 @@ import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ModelRuntime } from "./model-runtime.ts";
 
-/** Default model IDs for each known provider */
-export const defaultModelPerProvider: Record<KnownProvider, string> = {
+/**
+ * Preferred default model id per provider.
+ *
+ * A hardcoded id is a preference, not a guarantee: provider catalogs are generated
+ * from models.dev and an id can disappear between refreshes. `resolveDefaultModelId`
+ * resolves every preference against the current catalog so a vanished id falls back
+ * to the catalog's default/first model instead of failing on a red test or resolving
+ * to nothing. The per-provider choice is still curated here; only durability is derived.
+ */
+const preferredModelPerProvider: Record<KnownProvider, string> = {
 	"amazon-bedrock": "us.anthropic.claude-opus-4-6-v1",
 	"ant-ling": "Ring-2.6-1T",
 	anthropic: "claude-opus-4-8",
@@ -62,6 +70,28 @@ export const defaultModelPerProvider: Record<KnownProvider, string> = {
 	"xiaomi-token-plan-ams": "mimo-v2.6-pro",
 	"xiaomi-token-plan-sgp": "mimo-v2.6-pro",
 };
+
+/** Resolve a curated preference against a generated catalog, falling back to the catalog default/first model. */
+export function resolveDefaultModelId(
+	preferredId: string | undefined,
+	catalog: readonly Model<Api>[],
+): string | undefined {
+	if (preferredId && catalog.some((model) => model.id === preferredId)) return preferredId;
+	return selectCatalogModel(catalog, preferredId)?.id;
+}
+
+function buildDefaultModelPerProvider(): Record<KnownProvider, string> {
+	const resolved = { ...preferredModelPerProvider } as Record<string, string>;
+	for (const provider of getBuiltinProviders()) {
+		const catalog = getBuiltinModels(provider);
+		const id = resolveDefaultModelId(resolved[provider], catalog);
+		if (id) resolved[provider] = id;
+	}
+	return resolved as Record<KnownProvider, string>;
+}
+
+/** Default model IDs for each known provider, resolved against the generated catalogs. */
+export const defaultModelPerProvider: Record<KnownProvider, string> = buildDefaultModelPerProvider();
 
 export interface ScopedModel {
 	model: Model<Api>;
