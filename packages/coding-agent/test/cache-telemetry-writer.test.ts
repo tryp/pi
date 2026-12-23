@@ -1157,6 +1157,50 @@ describe("cache miss attribution", () => {
 		appended.previousTailMatch = "aligned_append";
 		appended.truncatedSegmentCount = 73;
 		expect(classifyCacheMissComparison(appended)).toEqual({ kind: "comparison_truncated" });
+		const comparableOperations: CacheOperationObservation[] = [
+			{
+				surface: "messages",
+				operation: "final_context",
+				reason: "append",
+				durationMs: 0,
+				beforeCount: 200,
+				afterCount: 201,
+				comparisonScope: "across_requests",
+				comparisonBasis: "prior_available",
+			},
+			...(["system_prompt", "tools"] as const).map((surface) => ({
+				surface,
+				operation: "final_context" as const,
+				reason: "unchanged" as const,
+				durationMs: 0,
+				beforeCount: 1,
+				afterCount: 1,
+				comparisonScope: "across_requests" as const,
+				comparisonBasis: "prior_available" as const,
+			})),
+		];
+		expect(classifyCacheMissComparison(appended, comparableOperations)).toEqual({
+			kind: "prefix_unchanged_client_side",
+			evidence: "operations",
+		});
+		const firstTruncated = mutableRequestRecord();
+		firstTruncated.segments = segments.slice(0, 64);
+		firstTruncated.prefixComparable = true;
+		firstTruncated.comparisonBasis = "bounded_truncated";
+		firstTruncated.fingerprintStatus = "truncated";
+		firstTruncated.previousCommonPrefixSegments = 64;
+		firstTruncated.previousSegmentCount = 128;
+		firstTruncated.truncatedSegmentCount = 64;
+		firstTruncated.middleSegmentCount = 64;
+		firstTruncated.previousTailMatch = "unknown";
+		expect(classifyCacheMissComparison(firstTruncated)).toEqual({
+			kind: "messages_rewritten",
+			reasons: [],
+		});
+		expect(classifyCacheMissComparison(firstTruncated, comparableOperations)).toEqual({
+			kind: "prefix_unchanged_client_side",
+			evidence: "operations",
+		});
 		appended.previousWirePayloadSha256Match = true;
 		expect(classifyCacheMissComparison(appended)).toEqual({ kind: "prefix_identical_provider_side" });
 

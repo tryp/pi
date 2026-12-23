@@ -287,6 +287,14 @@ export function classifyCacheMissComparison(
 	if (headChanged) return { kind: "messages_rewritten", reasons: rewriteReasons };
 	if (rewriteReasons.length) return { kind: "messages_rewritten", reasons: rewriteReasons };
 
+	// When the bounded fingerprint windows cannot prove the tail, independent client
+	// operation evidence can still prove an append-only unchanged prefix. That keeps
+	// cache-TTL learning alive for long sessions whose segment list is truncated.
+	const operationPrefix = (): CacheMissAttribution | undefined => {
+		const attribution = classifyOperationOnlyComparison(operations);
+		return attribution?.kind === "prefix_unchanged_client_side" ? attribution : undefined;
+	};
+
 	// The common-prefix count aligns only the head. Tail evidence is computed in the AI
 	// package from both requests, where predecessor digests are available; consume its
 	// explicit verdict rather than comparing head+tail by absolute index here.
@@ -296,7 +304,7 @@ export function classifyCacheMissComparison(
 			request.fingerprintStatus === "truncated" ||
 			request.comparisonBasis === "bounded_truncated"
 		)
-			return { kind: "comparison_truncated" };
+			return operationPrefix() ?? { kind: "comparison_truncated" };
 		return { kind: "prefix_identical_provider_side" };
 	}
 	if (request.previousTailMatch === "aligned_rewrite") {
@@ -315,14 +323,17 @@ export function classifyCacheMissComparison(
 	}
 
 	// Old records have no tail verdict. Preserve their original absolute-prefix rules.
-	if (typeof previousSegmentCount === "number" && common < previousSegmentCount)
+	if (typeof previousSegmentCount === "number" && common < previousSegmentCount) {
+		if (request.fingerprintStatus === "truncated" || request.comparisonBasis === "bounded_truncated")
+			return operationPrefix() ?? { kind: "messages_rewritten", reasons: rewriteReasons };
 		return { kind: "messages_rewritten", reasons: rewriteReasons };
+	}
 	const prefixIdentical =
 		typeof previousSegmentCount === "number" && previousSegmentCount > 0 && common >= previousSegmentCount;
 	if (prefixIdentical) {
 		if (request.comparisonBasis === "complete" && request.truncatedSegmentCount === 0)
 			return { kind: "prefix_identical_provider_side" };
-		return { kind: "comparison_truncated" };
+		return operationPrefix() ?? { kind: "comparison_truncated" };
 	}
 	return { kind: "unknown" };
 }
