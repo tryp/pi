@@ -14,6 +14,7 @@ import {
 	setCellDimensions,
 } from "../src/terminal-image.ts";
 import type { Component, TUI } from "../src/tui.ts";
+import { CURSOR_MARKER } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
